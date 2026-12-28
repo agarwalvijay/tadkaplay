@@ -1,9 +1,11 @@
 import { Sound } from '/shared/sounds.js';
+import { hostSession } from '/shared/session.js';
 import { confettiBurst, spawnBgLetters } from '/shared/fx.js';
 
 spawnBgLetters(10);
 const NS = '/' + (location.pathname.split('/').filter(Boolean)[0] || '');
-const socket = io(NS);
+const host = hostSession(NS, { onRoom: (info, resumed) => drawRoom(info, resumed) });
+const { socket, onScreen } = host;
 const $ = (id) => document.getElementById(id);
 const screens = { lobby: $('screen-lobby'), play: $('screen-play'), results: $('screen-results') };
 const show = (n) => { for (const k in screens) screens[k].classList.toggle('hidden', k !== n); };
@@ -14,18 +16,16 @@ function shade(hex, pct) { const n = parseInt(hex.slice(1), 16); let r = (n >> 1
 function avatarEl(av, cls = '') { const d = document.createElement('div'); d.className = 'avatar ' + cls; d.style.background = `radial-gradient(circle at 30% 25%, ${shade(av.color, 30)}, ${av.color})`; d.textContent = av.emoji; return d; }
 
 // --- lobby ---
-let selectedPack = null, myRoom = null;
-socket.on('connect', () => { if (myRoom) socket.emit('host:reclaim', { code: myRoom }); });
+let selectedPack = null;
 $('createBtn').onclick = () => { Sound.unlock(); socket.emit('host:create'); };
-socket.on('host:created', ({ code, joinUrl, qr }) => {
+function drawRoom({ code, joinUrl, qr }, resumed) {
   $('preStart').classList.add('hidden'); $('lobbyBody').classList.remove('hidden');
-  $('qrImg').src = qr; $('joinUrl').textContent = joinUrl.replace(/^https?:\/\//, ''); $('roomCode').textContent = code;
-  myRoom = code; loadPacks(); window.ttrack?.('game_created');
-});
+  $('qrImg').src = qr; $('joinUrl').textContent = joinUrl.replace(/^https?:\/\//, ''); $('roomCode').textContent = code; loadPacks(); if (!resumed) window.ttrack?.('game_created');
+}
 async function loadPacks() {
   try {
     const packs = await fetch(NS + '/api/packs').then((r) => r.json());
-    const wrap = $('packs'); wrap.innerHTML = ''; selectedPack = packs[1]?.id || packs[0]?.id;
+    const wrap = $('packs'); wrap.innerHTML = ''; selectedPack = host.pack(packs, packs[1]?.id || packs[0]?.id);
     socket.emit('host:config', { packId: selectedPack });
     packs.forEach((p) => {
       const chip = document.createElement('div'); chip.className = 'pack-chip' + (p.id === selectedPack ? ' sel' : '');
@@ -39,7 +39,7 @@ $('startGameBtn').onclick = () => { Sound.play('go'); socket.emit('host:start', 
 socket.on('room:players', ({ players }) => {
   if (!screens.lobby.classList.contains('hidden')) {
     $('playerCount').textContent = players.length;
-    $('startGameBtn').disabled = players.length < 1;
+    $('startGameBtn').disabled = players.filter((p) => p.connected).length < 1;
     const grid = $('lobbyPlayers'); grid.innerHTML = '';
     $('emptyHint').classList.toggle('hidden', players.length > 0);
     for (const p of players) {
@@ -67,7 +67,7 @@ function resetPlay(pack) {
   for (const k in spices) spices[k].remove(); spices = {};
 }
 
-socket.on('tadka:start', ({ pack, leadMs }) => {
+onScreen('tadka:start', ({ pack, leadMs }) => {
   show('play'); resetPlay(pack);
   const steps = ['3', '2', '1', 'GO! 🍳'];
   const each = leadMs / steps.length;
@@ -75,7 +75,7 @@ socket.on('tadka:start', ({ pack, leadMs }) => {
 });
 
 // host resync after a refresh mid-game
-socket.on('tadka:resume', ({ total, index, burn, combo }) => {
+onScreen('tadka:resume', ({ total, index, burn, combo }) => {
   show('play'); cuesTotal = total;
   for (const k in spices) spices[k].remove(); spices = {};
   $('wave').textContent = `${index} / ${total}`;
@@ -108,7 +108,7 @@ socket.on('tadka:result', ({ id, burn, combo, quality }) => {
 });
 
 // --- results ---
-socket.on('game:over', ({ results, success, maxCombo }) => {
+onScreen('game:over', ({ results, success, maxCombo }) => {
   show('results');
   for (const k in spices) spices[k].remove(); spices = {};
   $('resultTitle').innerHTML = success ? '<span class="title-gradient">TADKA SERVED! 🎉</span>' : '<span class="title-gradient">BURNT! 🔥</span>';

@@ -34,9 +34,18 @@ export function mountAndaaza(app, io, { port }) {
   const gs = new GameServer(io, app, {
     basePath: '/andaaza',
     port,
+    minPlayers: 2,
     publicDir: join(__dirname, 'public'),
     initRoom: () => ({ timer: null, cur: null, spectrums: [], order: [], roundIndex: -1 }),
-    stateForJoiner: (room) => room.game.screen || null,
+    stateForJoiner: (room, player) => {
+      const { screen, cur } = room.game;
+      if (!screen) return null;
+      if (!cur || room.state !== 'playing') return screen;
+      return { ...screen, resume: {
+        target: player.id === cur.clueGiverKey ? cur.target : null, // still their secret
+        clue: cur.clue, guess: cur.guesses.get(player.id) ?? null,
+      } };
+    },
     stateForHost: (room) => room.game.screen || null,
   });
 
@@ -47,6 +56,8 @@ export function mountAndaaza(app, io, { port }) {
   function nextRound(room, api) {
     const g = room.game;
     g.roundIndex += 1;
+    // skip a turn whose owner has left (unless everybody has — then just wait)
+    while (g.roundIndex < g.order.length && api.activePlayers().length && !api.isPresent(g.order[g.roundIndex])) g.roundIndex += 1;
     if (g.roundIndex >= g.order.length) return finish(room, api);
     for (const p of room.players.values()) p.spectator = false;
 
@@ -67,7 +78,7 @@ export function mountAndaaza(app, io, { port }) {
     if (cgSocket) api.toSocket(cgSocket, 'andaaza:target', { target });
     api.broadcastPlayers();
     clearTimer(room);
-    room.game.timer = setTimeout(() => revealRound(room, api), CLUE_SECONDS * 1000);
+    room.game.timer = api.after(() => revealRound(room, api), CLUE_SECONDS * 1000);
   }
 
   function startGuessing(room, api) {
@@ -81,9 +92,11 @@ export function mountAndaaza(app, io, { port }) {
     api.broadcast('andaaza:guess', guessPayload);
     api.toHost('andaaza:guessProgress', { guessed: 0, total: guessersNeeded(room, api) });
     clearTimer(room);
-    room.game.timer = setTimeout(() => revealRound(room, api), GUESS_SECONDS * 1000);
+    room.game.timer = api.after(() => revealRound(room, api), GUESS_SECONDS * 1000);
   }
 
+  const allGuessed = (room, api) =>
+    guessersNeeded(room, api) > 0 && api.everyoneIn(room.game.cur.guesses, new Set([room.game.cur.clueGiverKey]));
   const guessersNeeded = (room, api) =>
     api.activePlayers().filter((p) => p.id !== room.game.cur.clueGiverKey).length;
 
@@ -99,7 +112,7 @@ export function mountAndaaza(app, io, { port }) {
       const pts = scoreGuess(Math.abs(value - cur.target));
       addScore(room, key, pts);
       sum += pts; n += 1;
-      guesses.push({ name: nameOf(room, key), avatar: avatarOf(room, key), value, points: pts });
+      guesses.push({ id: key, name: nameOf(room, key), avatar: avatarOf(room, key), value, points: pts });
     }
     const cgPoints = n ? Math.round(sum / n) : 0; // clue-giver rewarded for group accuracy
     addScore(room, cur.clueGiverKey, cgPoints);
@@ -107,13 +120,13 @@ export function mountAndaaza(app, io, { port }) {
     const payload = {
       target: cur.target, spectrum: cur.spectrum, clue: cur.clue,
       guesses,
-      clueGiver: { name: nameOf(room, cur.clueGiverKey), points: cgPoints },
+      clueGiver: { id: cur.clueGiverKey, name: nameOf(room, cur.clueGiverKey), points: cgPoints },
       scores: api.players(),
     };
     room.game.screen = { event: 'andaaza:reveal', data: payload };
     api.broadcast('andaaza:reveal', payload);
     api.broadcastPlayers();
-    room.game.timer = setTimeout(() => nextRound(room, api), REVEAL_SECONDS * 1000);
+    room.game.timer = api.after(() => nextRound(room, api), REVEAL_SECONDS * 1000);
   }
 
   function finish(room, api) {
@@ -143,7 +156,7 @@ export function mountAndaaza(app, io, { port }) {
       if (cur.phase !== 'reveal') revealRound(room, api);
       return;
     }
-    if (cur.phase === 'guess' && cur.guesses.size >= guessersNeeded(room, api)) revealRound(room, api);
+    if (cur.phase === 'guess' && allGuessed(room, api)) revealRound(room, api);
   });
 
   gs.handle('andaaza:clue', (api) => {
@@ -163,10 +176,12 @@ export function mountAndaaza(app, io, { port }) {
     const cur = room.game.cur;
     if (!cur || cur.phase !== 'guess' || !player || player.spectator) return ack?.({ ok: false });
     if (player.id === cur.clueGiverKey) return ack?.({ ok: false, reason: 'clue-giver' });
-    cur.guesses.set(player.id, clamp(Number(payload?.value)));
+    const value = Number(payload?.value);
+    if (!Number.isFinite(value)) return ack?.({ ok: false });
+    cur.guesses.set(player.id, clamp(value));
     ack?.({ ok: true });
     api.toHost('andaaza:guessProgress', { guessed: cur.guesses.size, total: guessersNeeded(room, api) });
-    if (cur.guesses.size >= guessersNeeded(room, api)) revealRound(room, api);
+    if (allGuessed(room, api)) revealRound(room, api);
   });
 
   return gs;

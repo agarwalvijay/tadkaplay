@@ -19,8 +19,19 @@ npm start            # http://localhost:8080
 
 Set `PORT` to change the port (e.g. `PORT=3000 npm start`).
 
+## Test
+```bash
+npm test             # sessions/reconnects + a full playthrough of every game
+```
+
+## Rooms, sessions, reconnects
+`shared/lobby.js` (server) and `public/shared/session.js` (browser) own all of it; games never touch sockets' identity.
+- Phases: use `api.after(fn, ms)`, not `setTimeout`. End a phase early with `api.everyoneIn(answers)`, not by comparing counts.
+- Rejoining: return `{ event, data, resume }` from `stateForJoiner` / `stateForHost`, where `resume` is that viewer's own progress. In the browser, draw screens with `onScreen(event, show)` and restore from `data.resync`.
+- Rooms live in memory, so a restart (including every deploy) ends the games in progress.
+
 ## Add a game
-1. Create a mountable module exposing `mount(app, io, { basePath })` (see `wordcombos/mount.js`).
+1. Create a mountable module built on `GameServer` (see `bluff/mount.js`).
 2. Mount it in `server.js`.
 3. Add an entry to the `GAMES` array in `games.js`.
 

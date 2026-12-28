@@ -10,10 +10,18 @@
 //    const gs = new GameServer(io, app, { basePath:'/bluff', port, publicDir });
 //    gs.onStart((room, api) => { ...run the game... });
 //    gs.handle('bluff:submitLie', (api) => { ... });
+//
+//  SESSIONS. A socket is only a connection; identity lives in the room and is
+//  proven with a secret token (player.id is public — everybody sees it). The
+//  browser half is public/shared/session.js: it sends {role, code, token} in the
+//  Socket.IO handshake, so a returning socket is re-attached *before* any packet
+//  it buffered while offline is handled. One identity has one live socket; a
+//  newer one replaces the older.
 // ===========================================================================
 import express from 'express';
 import QRCode from 'qrcode';
 import os from 'os';
+import { randomBytes, randomUUID } from 'crypto';
 import { join } from 'path';
 
 export function lanAddress() {
@@ -35,7 +43,11 @@ export function baseUrlFromSocket(socket, port) {
 }
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no ambiguous chars
-const HOST_GRACE_MS = 60000; // a brief host disconnect (screen lock) shouldn't kill the room
+const HOST_GRACE_MS = Number(process.env.HOST_GRACE_MS || 60000); // a brief host disconnect (screen lock) shouldn't kill the room
+// A dropped phone still counts as "in the round" this long, so a page refresh or
+// wifi blip doesn't end the round without its owner. After that, play moves on.
+const PLAYER_GRACE_MS = Number(process.env.PLAYER_GRACE_MS || 4000);
+
 const shuffle = (arr) => {
   const a = arr.slice();
   for (let i = a.length - 1; i > 0; i--) {
@@ -45,19 +57,43 @@ const shuffle = (arr) => {
   return a;
 };
 
+const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+const newToken = () => randomBytes(18).toString('base64url');
+const cleanCode = (c) => String(c || '').toUpperCase().trim();
+const cleanName = (n) => (typeof n === 'string' ? n.trim().slice(0, 16) : '');
+// avatars are rendered on every other screen, so never pass one through as-is
+function cleanAvatar(a) {
+  const emoji = isObject(a) && typeof a.emoji === 'string' ? a.emoji.replace(/[\x00-\x7f]/g, '').slice(0, 16) : '';
+  const color = isObject(a) && /^#[0-9a-f]{6}$/i.test(a.color) ? a.color : '';
+  return { emoji: emoji || '🦊', color: color || '#ff6b6b' };
+}
+
+// Run game code without letting one room's bug take down every other room.
+function guarded(label, fn) {
+  const fail = (err) => console.error(`[${label}]`, err);
+  try {
+    const out = fn();
+    if (out && typeof out.catch === 'function') out.catch(fail);
+    return out;
+  } catch (err) { fail(err); }
+}
+
 export class GameServer {
   constructor(io, app, opts) {
     this.opts = {
       autoStartWhenReady: true,
+      minPlayers: 1,
       initRoom: () => ({}),
       initPlayer: () => ({}),
       mapPlayer: () => ({}),
+      roomInfo: () => ({}),        // extra fields for the host's room payload
+      // current screen for someone (re)joining: { event, data, resume? } | null.
+      // `resume` is that viewer's own progress (their answer, vote, …).
       stateForJoiner: () => null,
       stateForHost: () => null,
       onStart: () => {},
-      onReset: () => {},
-      onClose: () => {},
-      onDisconnect: () => {},
+      onReset: () => {},           // must stop the game's timers (also runs on close)
+      onDisconnect: () => {},      // a player is really gone (grace period is over)
       ...opts,
     };
     this.basePath = opts.basePath;
@@ -92,15 +128,35 @@ export class GameServer {
   }
 
   _api(room, extra = {}) {
+    // in the round = connected, or dropped only moments ago
+    const activePlayers = () => [...room.players.values()].filter((p) => !p.spectator && p.present);
     return {
       room,
       nsp: this.nsp,
       shuffle,
       broadcast: (event, data) => this.nsp.to(room.code).emit(event, data),
-      toHost: (event, data) => this.nsp.to(room.hostId).emit(event, data),
+      toHost: (event, data) => {
+        if (/progress$/i.test(event)) room.progress = { event, data }; // replayed if the host returns
+        this.nsp.to(room.hostId).emit(event, data);
+      },
+      // for high-rate data that is worthless once stale
+      toHostVolatile: (event, data) => this.nsp.to(room.hostId).volatile.emit(event, data),
       toSocket: (id, event, data) => this.nsp.to(id).emit(event, data),
       players: () => this.publicPlayers(room),
-      activePlayers: () => [...room.players.values()].filter((p) => !p.spectator && p.connected),
+      activePlayers,
+      isPresent: (id) => !!room.players.get(id)?.present,
+      // Has every active player acted? Checks *who* acted, not how many: answers
+      // from someone who has since left must not stand in for someone still typing.
+      everyoneIn: (...acted) => {
+        const active = activePlayers();
+        return active.length > 0 && active.every((p) => acted.some((c) => c.has(p.id)));
+      },
+      // setTimeout for phases: inert once the room closes, can't crash the
+      // process, and records the deadline so rejoiners see the time truly left.
+      after: (fn, ms) => {
+        room.phaseEndsAt = Date.now() + ms;
+        return setTimeout(() => { if (!room.closed) guarded(`${this.basePath} timer`, fn); }, ms);
+      },
       broadcastPlayers: () => this.broadcastPlayers(room),
       setState: (s) => { room.state = s; },
       ...extra,
@@ -109,12 +165,148 @@ export class GameServer {
 
   _startGame(room, payload) {
     if (room.state !== 'lobby') return;
-    if ([...room.players.values()].filter((p) => !p.spectator).length === 0) return;
+    const here = [...room.players.values()].filter((p) => !p.spectator && p.connected);
+    if (here.length < this.opts.minPlayers) return;
     room.state = 'playing';
+    room.progress = null;
     // host config (e.g. selected pack) persists on the room so an auto-start
     // when everyone readies up uses it too, not just the Start button.
-    const cfg = { ...(room.config || {}), ...(payload || {}) };
+    const cfg = { ...room.config, ...payload };
     this.opts.onStart(room, this._api(room, { payload: cfg }));
+  }
+
+  // --- sessions ----------------------------------------------------------
+  // Is this socket still the live connection for the identity it claims?
+  _current(socket) {
+    const room = this.rooms.get(socket.data.roomCode);
+    if (!room) return {};
+    if (socket.data.role === 'host') return room.hostId === socket.id ? { room, isHost: true } : {};
+    const player = room.players.get(socket.data.playerKey);
+    return player && player.socketId === socket.id ? { room, player } : {};
+  }
+
+  _attach(socket, room, role, playerKey = null) {
+    socket.data.role = role;
+    socket.data.roomCode = room.code;
+    socket.data.playerKey = playerKey;
+    socket.join(room.code);
+  }
+
+  // An older connection for the same identity: tell it, then drop it.
+  _replace(oldId, socket) {
+    const old = oldId && oldId !== socket.id ? this.nsp.sockets.get(oldId) : null;
+    if (!old) return;
+    old.emit('session:replaced');
+    old.disconnect();
+  }
+
+  // The socket is moving on to a different room or role.
+  _leave(socket) {
+    const { room, player, isHost } = this._current(socket);
+    if (socket.data.roomCode) socket.leave(socket.data.roomCode);
+    socket.data.role = socket.data.roomCode = socket.data.playerKey = null;
+    if (isHost) this._closeRoom(room);
+    else if (player) this._playerGone(room, player, 0);
+  }
+
+  _closeRoom(room) {
+    if (room.closed) return;
+    room.closed = true;
+    clearTimeout(room.hostGraceTimer);
+    for (const p of room.players.values()) clearTimeout(p.graceTimer);
+    this.nsp.to(room.code).emit('host:left');
+    guarded(`${this.basePath} close`, () => this.opts.onReset(room, this._api(room)));
+    this.nsp.in(room.code).socketsLeave(room.code);
+    this.rooms.delete(room.code);
+  }
+
+  _playerGone(room, player, graceMs) {
+    player.connected = false;
+    player.socketId = null;
+    clearTimeout(player.graceTimer);
+    this.broadcastPlayers(room);
+    const giveUp = () => {
+      if (room.closed || player.connected) return;
+      player.present = false;
+      // let the game advance if this player was holding up a round
+      if (room.state === 'playing') guarded(`${this.basePath} disconnect`, () => this.opts.onDisconnect(room, player, this._api(room)));
+    };
+    if (graceMs > 0) player.graceTimer = setTimeout(giveUp, graceMs);
+    else giveUp();
+  }
+
+  async _sendRoom(socket, room, event) {
+    const joinUrl = `${baseUrlFromSocket(socket, this.port)}${this.basePath}/play?room=${room.code}`;
+    const qr = await QRCode.toDataURL(joinUrl, {
+      margin: 1, width: 480, color: { dark: '#1a0b2e', light: '#ffffff' },
+    });
+    socket.emit(event, {
+      code: room.code, token: room.hostToken, joinUrl, qr,
+      state: room.state, config: room.config, ...this.opts.roomInfo(room),
+    });
+  }
+
+  // `resync` marks a replayed screen (vs. a live one) for session.js.
+  _sendSnapshot(socket, room, snap) {
+    if (!snap) return;
+    const data = { ...snap.data, resync: snap.resume || {} };
+    if (data.seconds && room.phaseEndsAt) data.seconds = Math.max(1, Math.ceil((room.phaseEndsAt - Date.now()) / 1000));
+    socket.emit(snap.event, data);
+  }
+
+  async _reclaimHost(socket, { code, token }) {
+    const room = this.rooms.get(cleanCode(code));
+    if (!room || room.hostToken !== token) { socket.emit('host:reclaimFailed'); return; }
+    clearTimeout(room.hostGraceTimer);
+    const oldId = room.hostId;
+    room.hostId = socket.id;
+    this._attach(socket, room, 'host');
+    this._replace(oldId, socket);
+    await this._sendRoom(socket, room, 'host:reclaimed');
+    if (room.closed || room.hostId !== socket.id) return;
+    this.broadcastPlayers(room);
+    this._sendSnapshot(socket, room, this.opts.stateForHost(room));
+    if (room.state === 'playing' && room.progress) socket.emit(room.progress.event, room.progress.data);
+  }
+
+  _joinPlayer(socket, { code, name, avatar, token }) {
+    const room = this.rooms.get(cleanCode(code));
+    if (!room) { socket.emit('player:joinError', { reason: 'nofound' }); return; }
+    let player = typeof token === 'string' ? [...room.players.values()].find((p) => p.token === token) : null;
+    // double-tapped Join: same socket, same room → same player, not a second one
+    if (!player) { const cur = this._current(socket); if (cur.player && cur.room === room) player = cur.player; }
+    if (socket.data.roomCode && !(player && player.socketId === socket.id)) this._leave(socket);
+    if (room.closed) { socket.emit('player:joinError', { reason: 'nofound' }); return; }
+
+    if (player) {
+      clearTimeout(player.graceTimer);
+      const oldId = player.socketId;
+      player.socketId = socket.id;
+      player.connected = player.present = true;
+      if (room.state === 'lobby') {
+        player.name = cleanName(name) || player.name;
+        if (avatar) player.avatar = cleanAvatar(avatar);
+      }
+      this._replace(oldId, socket);
+    } else {
+      player = {
+        id: randomUUID(), token: newToken(), socketId: socket.id,
+        name: cleanName(name) || 'Player', avatar: cleanAvatar(avatar),
+        score: 0, connected: true, present: true, ready: false,
+        spectator: room.state !== 'lobby', // late joiners watch this round
+        ...this.opts.initPlayer(),
+      };
+      room.players.set(player.id, player);
+    }
+    this._attach(socket, room, 'player', player.id);
+
+    socket.emit('player:joined', {
+      id: player.id, token: player.token, code: room.code,
+      name: player.name, avatar: player.avatar,
+      state: room.state, spectator: player.spectator, ready: player.ready,
+    });
+    this._sendSnapshot(socket, room, this.opts.stateForJoiner(room, player));
+    this.broadcastPlayers(room);
   }
 
   // --- wiring ------------------------------------------------------------
@@ -124,62 +316,52 @@ export class GameServer {
       socket.data.roomCode = null;
       socket.data.playerKey = null;
 
-      socket.on('host:create', async () => {
+      // Every inbound event: payload is always an object, ack always callable,
+      // and a throw is contained. Browsers can send anything.
+      const on = (event, fn) => socket.on(event, (...args) => {
+        const last = args[args.length - 1];
+        const ack = typeof last === 'function' ? last : () => {};
+        guarded(`${this.basePath} ${event}`, () => fn(isObject(args[0]) ? args[0] : {}, ack));
+      });
+
+      // returning client: re-attach before its buffered packets are handled
+      const auth = socket.handshake.auth;
+      if (isObject(auth) && auth.code && auth.token) {
+        guarded(`${this.basePath} resume`, () => (auth.role === 'host'
+          ? this._reclaimHost(socket, auth)
+          : this._joinPlayer(socket, auth)));
+      }
+
+      on('host:create', async () => {
+        this._leave(socket);
         let code;
         do { code = Array.from({ length: 4 }, () => ALPHABET[(Math.random() * ALPHABET.length) | 0]).join(''); }
         while (this.rooms.has(code));
 
         const room = {
-          code, hostId: socket.id, players: new Map(), state: 'lobby',
-          config: {}, game: this.opts.initRoom(),
+          code, hostId: socket.id, hostToken: newToken(), players: new Map(), state: 'lobby',
+          config: {}, progress: null, phaseEndsAt: 0, closed: false, game: this.opts.initRoom(),
         };
         this.rooms.set(code, room);
-        socket.data.role = 'host';
-        socket.data.roomCode = code;
-        socket.join(code);
-
-        const joinUrl = `${baseUrlFromSocket(socket, this.port)}${this.basePath}/play?room=${code}`;
-        const qr = await QRCode.toDataURL(joinUrl, {
-          margin: 1, width: 480, color: { dark: '#1a0b2e', light: '#ffffff' },
-        });
-        socket.emit('host:created', { code, joinUrl, qr });
+        this._attach(socket, room, 'host');
+        await this._sendRoom(socket, room, 'host:created');
         this.broadcastPlayers(room);
       });
 
       // host sets pre-game config (e.g. selected pack) — persisted on the room
-      socket.on('host:config', (cfg) => {
-        const room = this.rooms.get(socket.data.roomCode);
-        if (room && room.hostId === socket.id && cfg && typeof cfg === 'object') {
-          room.config = { ...room.config, ...cfg };
-        }
+      on('host:config', (cfg) => {
+        const { room, isHost } = this._current(socket);
+        if (isHost && typeof cfg.packId === 'string') room.config.packId = cfg.packId.slice(0, 40);
       });
 
-      socket.on('host:start', (payload) => {
-        const room = this.rooms.get(socket.data.roomCode);
-        if (room && room.hostId === socket.id) this._startGame(room, payload);
+      on('host:start', (payload) => {
+        const { room, isHost } = this._current(socket);
+        if (isHost) this._startGame(room, payload);
       });
 
-      // host's socket reconnected (e.g. after a screen lock) — re-own the room
-      socket.on('host:reclaim', ({ code } = {}) => {
-        const room = this.rooms.get(String(code || '').toUpperCase());
-        if (!room) { socket.emit('host:reclaimFailed'); return; }
-        clearTimeout(room.hostGraceTimer);
-        room.hostGone = false;
-        room.hostId = socket.id;
-        socket.data.role = 'host';
-        socket.data.roomCode = room.code;
-        socket.join(room.code);
-        socket.emit('host:reclaimed', { code: room.code, state: room.state });
-        this.broadcastPlayers(room);
-        // re-send the current screen so a host that blipped near game-end
-        // (e.g. screen lock) catches up — including the results.
-        const snap = this.opts.stateForHost(room);
-        if (snap) socket.emit(snap.event, snap.data);
-      });
-
-      socket.on('host:playAgain', () => {
-        const room = this.rooms.get(socket.data.roomCode);
-        if (!room || room.hostId !== socket.id) return;
+      on('host:playAgain', () => {
+        const { room, isHost } = this._current(socket);
+        if (!isHost) return;
         room.state = 'lobby';
         for (const p of room.players.values()) { p.score = 0; p.ready = false; p.spectator = false; }
         this.opts.onReset(room, this._api(room));
@@ -187,92 +369,38 @@ export class GameServer {
         this.broadcastPlayers(room);
       });
 
-      socket.on('player:join', ({ code, name, avatar, playerId }) => {
-        code = String(code || '').toUpperCase().trim();
-        const room = this.rooms.get(code);
-        if (!room) { socket.emit('player:joinError', { reason: 'nofound' }); return; }
-        socket.data.role = 'player';
-        socket.data.roomCode = code;
-        socket.join(code);
+      on('player:join', (msg) => this._joinPlayer(socket, msg));
 
-        let player = playerId ? room.players.get(playerId) : null;
-        if (player) {
-          player.connected = true;
-          player.socketId = socket.id;
-        } else {
-          player = {
-            id: socket.id, socketId: socket.id,
-            name: (name || 'Player').slice(0, 16),
-            avatar: avatar || { emoji: '🦊', color: '#ff6b6b' },
-            score: 0, connected: true, ready: false,
-            spectator: room.state !== 'lobby', // late joiners watch this round
-            ...this.opts.initPlayer(),
-          };
-          room.players.set(player.id, player);
-        }
-        socket.data.playerKey = player.id;
-
-        socket.emit('player:joined', {
-          id: player.id, code, name: player.name, avatar: player.avatar,
-          state: room.state, spectator: player.spectator,
-        });
-
-        // let the game push current state to a mid-game (spectator) joiner
-        const snap = this.opts.stateForJoiner(room, player);
-        if (snap) socket.emit(snap.event, snap.data);
-
-        this.broadcastPlayers(room);
-      });
-
-      socket.on('player:setReady', ({ ready }) => {
-        const room = this.rooms.get(socket.data.roomCode);
-        if (!room) return;
-        const player = room.players.get(socket.data.playerKey);
+      on('player:setReady', ({ ready }) => {
+        const { room, player } = this._current(socket);
         if (!player) return;
         player.ready = !!ready;
         this.broadcastPlayers(room);
         if (this.opts.autoStartWhenReady && room.state === 'lobby') {
-          const active = [...room.players.values()].filter((p) => !p.spectator && p.connected);
-          if (active.length > 0 && active.every((p) => p.ready)) this._startGame(room);
+          const here = [...room.players.values()].filter((p) => !p.spectator && p.connected);
+          if (here.every((p) => p.ready)) this._startGame(room);
         }
       });
 
       // game-specific events
       for (const [event, fn] of Object.entries(this.handlers)) {
-        socket.on(event, (payload, ack) => {
-          const room = this.rooms.get(socket.data.roomCode);
-          if (!room) return;
-          const player = room.players.get(socket.data.playerKey);
-          fn(this._api(room, {
-            socket, player, payload, ack,
-            role: socket.data.role,
-            isHost: room.hostId === socket.id,
-          }));
+        on(event, (payload, ack) => {
+          const { room, player, isHost } = this._current(socket);
+          if (!room) return ack({ ok: false, reason: 'noroom' });
+          return fn(this._api(room, { socket, player, payload, ack, role: socket.data.role, isHost: !!isHost }));
         });
       }
 
       socket.on('disconnect', () => {
-        const room = this.rooms.get(socket.data.roomCode);
-        if (!room) return;
-        if (socket.data.role === 'host' && room.hostId === socket.id) {
+        // a replaced socket is no longer current, so its late disconnect is ignored
+        const { room, player, isHost } = this._current(socket);
+        if (isHost) {
           // don't kill the room immediately — give the host time to reconnect
           // (timers keep running server-side so the game continues meanwhile)
-          room.hostGone = true;
           clearTimeout(room.hostGraceTimer);
-          room.hostGraceTimer = setTimeout(() => {
-            if (!room.hostGone) return;
-            this.nsp.to(room.code).emit('host:left');
-            this.opts.onClose(room, this._api(room));
-            this.rooms.delete(room.code);
-          }, HOST_GRACE_MS);
-          return;
-        }
-        const player = room.players.get(socket.data.playerKey);
-        if (player) {
-          player.connected = false;
-          this.broadcastPlayers(room);
-          // let the game advance immediately if this player was holding up a round
-          this.opts.onDisconnect(room, player, this._api(room));
+          room.hostGraceTimer = setTimeout(() => this._closeRoom(room), HOST_GRACE_MS);
+        } else if (player) {
+          this._playerGone(room, player, PLAYER_GRACE_MS);
         }
       });
     });

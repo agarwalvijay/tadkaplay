@@ -25,7 +25,12 @@ export function mountNpac(app, io, { port }) {
     port,
     publicDir: join(__dirname, 'public'),
     initRoom: () => ({ pack: null, used: new Set(), roundIndex: -1, cur: null, timer: null, screen: null }),
-    stateForJoiner: (room) => room.game.screen || null,
+    stateForJoiner: (room, player) => {
+      const { screen, cur } = room.game;
+      if (!screen) return null;
+      if (!cur || room.state !== 'playing') return screen;
+      return { ...screen, resume: { answers: cur.answers.get(player.id) ?? null } };
+    },
     stateForHost: (room) => room.game.screen || null,
   });
 
@@ -53,7 +58,7 @@ export function mountNpac(app, io, { port }) {
     api.toHost('npac:writeProgress', { submitted: 0, total: api.activePlayers().length });
     api.broadcastPlayers();
     clearTimer(room);
-    g.timer = setTimeout(() => closeRound(room, api), WRITE_SECONDS * 1000);
+    g.timer = api.after(() => closeRound(room, api), WRITE_SECONDS * 1000);
   }
 
   function closeRound(room, api) {
@@ -96,7 +101,7 @@ export function mountNpac(app, io, { port }) {
     g.screen = { event: 'npac:reveal', data };
     api.broadcast('npac:reveal', data);
     api.broadcastPlayers();
-    g.timer = setTimeout(() => nextRound(room, api), REVEAL_SECONDS * 1000);
+    g.timer = api.after(() => nextRound(room, api), REVEAL_SECONDS * 1000);
   }
 
   function finish(room, api) {
@@ -118,7 +123,7 @@ export function mountNpac(app, io, { port }) {
 
   gs.onDisconnect((room, _player, api) => {
     const cur = room.game.cur;
-    if (cur && cur.phase === 'write' && cur.answers.size >= api.activePlayers().length) closeRound(room, api);
+    if (cur && cur.phase === 'write' && api.everyoneIn(cur.answers)) closeRound(room, api);
   });
 
   gs.handle('npac:submit', (api) => {
@@ -129,13 +134,13 @@ export function mountNpac(app, io, { port }) {
     cur.answers.set(player.id, answers);
     ack?.({ ok: true });
     api.toHost('npac:writeProgress', { submitted: cur.answers.size, total: api.activePlayers().length });
-    if (!cur.stopped && cur.answers.size < api.activePlayers().length) {
+    if (!cur.stopped && !api.everyoneIn(cur.answers)) {
       cur.stopped = true; // first to finish → everyone else gets a short grace
       api.broadcast('npac:stopped', { by: player.name, seconds: STOP_GRACE });
       clearTimer(room);
-      room.game.timer = setTimeout(() => closeRound(room, api), STOP_GRACE * 1000);
+      room.game.timer = api.after(() => closeRound(room, api), STOP_GRACE * 1000);
     }
-    if (cur.answers.size >= api.activePlayers().length) closeRound(room, api);
+    if (api.everyoneIn(cur.answers)) closeRound(room, api);
   });
 
   return gs;

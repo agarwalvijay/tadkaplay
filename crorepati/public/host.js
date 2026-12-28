@@ -1,9 +1,11 @@
 import { Sound } from '/shared/sounds.js';
+import { hostSession } from '/shared/session.js';
 import { confettiBurst, spawnBgLetters } from '/shared/fx.js';
 
 spawnBgLetters(12);
 const NS = '/' + (location.pathname.split('/').filter(Boolean)[0] || '');
-const socket = io(NS);
+const host = hostSession(NS, { onRoom: (info, resumed) => drawRoom(info, resumed) });
+const { socket, onScreen } = host;
 const $ = (id) => document.getElementById(id);
 const screens = { lobby: $('screen-lobby'), play: $('screen-play'), results: $('screen-results') };
 const show = (n) => { for (const k in screens) screens[k].classList.toggle('hidden', k !== n); };
@@ -16,18 +18,15 @@ function avatarEl(av, cls = '') { const d = document.createElement('div'); d.cla
 
 // --- lobby ---
 let selectedPack = null;
-let myRoom = null;
-socket.on('connect', () => { if (myRoom) socket.emit('host:reclaim', { code: myRoom }); });
 $('createBtn').onclick = () => { Sound.unlock(); Sound.startMusic(); socket.emit('host:create'); };
-socket.on('host:created', ({ code, joinUrl, qr }) => {
+function drawRoom({ code, joinUrl, qr }, resumed) {
   $('preStart').classList.add('hidden'); $('lobbyBody').classList.remove('hidden');
-  $('qrImg').src = qr; $('joinUrl').textContent = joinUrl.replace(/^https?:\/\//, ''); $('roomCode').textContent = code;
-  myRoom = code; loadPacks(); window.ttrack?.('game_created');
-});
+  $('qrImg').src = qr; $('joinUrl').textContent = joinUrl.replace(/^https?:\/\//, ''); $('roomCode').textContent = code; loadPacks(); if (!resumed) window.ttrack?.('game_created');
+}
 async function loadPacks() {
   try {
     const packs = await fetch(NS + '/api/packs').then((r) => r.json());
-    const wrap = $('packs'); wrap.innerHTML = ''; selectedPack = packs[0]?.id || null;
+    const wrap = $('packs'); wrap.innerHTML = ''; selectedPack = host.pack(packs, packs[0]?.id || null);
     socket.emit('host:config', { packId: selectedPack });
     packs.forEach((p) => {
       const chip = document.createElement('div'); chip.className = 'pack-chip' + (p.id === selectedPack ? ' sel' : '');
@@ -53,7 +52,7 @@ function renderScoreboard(el, players, opts = {}) {
 socket.on('room:players', ({ players }) => {
   if (!screens.lobby.classList.contains('hidden')) {
     $('playerCount').textContent = players.length;
-    $('startGameBtn').disabled = players.length === 0;
+    $('startGameBtn').disabled = players.filter((p) => p.connected).length < 1;
     const grid = $('lobbyPlayers'); grid.innerHTML = '';
     $('emptyHint').classList.toggle('hidden', players.length > 0);
     for (const p of players) {
@@ -79,7 +78,8 @@ function runTimer(seconds) {
 
 // --- question ---
 let optEls = [];
-socket.on('kbc:question', ({ round, total, q, options, value, seconds }) => {
+onScreen('kbc:question', (d) => { drawQuestion(d); runTimer(d.seconds); Sound.play('go'); });
+function drawQuestion({ round, total, q, options, value }) {
   show('play');
   $('round').textContent = `Q${round} / ${total}`;
   $('value').textContent = rupees(value);
@@ -91,11 +91,12 @@ socket.on('kbc:question', ({ round, total, q, options, value, seconds }) => {
     row.innerHTML = `<div class="letter">${String.fromCharCode(65 + i)}</div><div class="opt-text">${esc(o)}</div><div class="opt-meta"><span class="tally"></span></div>`;
     list.appendChild(row); optEls.push(row);
   });
-  runTimer(seconds); Sound.play('go');
-});
+}
 socket.on('kbc:progress', ({ answered, total }) => { $('prog').textContent = `${answered} / ${total}`; if (answered > 0) Sound.play('tick'); });
 
-socket.on('kbc:reveal', ({ answer, tally }) => {
+onScreen('kbc:reveal', (d) => {
+  const { answer, tally } = d;
+  if (d.resync) drawQuestion(d);
   clearInterval(timerInt);
   optEls.forEach((row, i) => {
     row.querySelector('.tally').textContent = tally[i] ? `${tally[i]}` : '';
@@ -106,7 +107,7 @@ socket.on('kbc:reveal', ({ answer, tally }) => {
 });
 
 // --- results ---
-socket.on('game:over', ({ results }) => {
+onScreen('game:over', ({ results }) => {
   show('results'); clearInterval(timerInt);
   renderScoreboard($('finalBoard'), results, { winner: true });
   Sound.play('drumroll'); setTimeout(() => { Sound.play('fanfare'); confettiBurst(200); }, 700);

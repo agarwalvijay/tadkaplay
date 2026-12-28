@@ -1,9 +1,11 @@
 import { Sound } from '/shared/sounds.js';
+import { hostSession } from '/shared/session.js';
 import { confettiBurst, spawnBgLetters } from '/shared/fx.js';
 
 spawnBgLetters(12);
 const NS = '/' + (location.pathname.split('/').filter(Boolean)[0] || '');
-const socket = io(NS);
+const host = hostSession(NS, { onRoom: (info, resumed) => drawRoom(info, resumed) });
+const { socket, onScreen } = host;
 const $ = (id) => document.getElementById(id);
 const screens = { lobby: $('screen-lobby'), clue: $('screen-clue'), vote: $('screen-vote'), reveal: $('screen-reveal'), results: $('screen-results') };
 const show = (n) => { for (const k in screens) screens[k].classList.toggle('hidden', k !== n); };
@@ -14,18 +16,16 @@ function shade(hex, pct) { const n = parseInt(hex.slice(1), 16); let r = (n >> 1
 function avatarEl(av, cls = '') { const d = document.createElement('div'); d.className = 'avatar ' + cls; d.style.background = `radial-gradient(circle at 30% 25%, ${shade(av.color, 30)}, ${av.color})`; d.textContent = av.emoji; return d; }
 
 // --- lobby ---
-let selectedPack = null, myRoom = null;
-socket.on('connect', () => { if (myRoom) socket.emit('host:reclaim', { code: myRoom }); });
+let selectedPack = null;
 $('createBtn').onclick = () => { Sound.unlock(); Sound.startMusic(); socket.emit('host:create'); };
-socket.on('host:created', ({ code, joinUrl, qr }) => {
+function drawRoom({ code, joinUrl, qr }, resumed) {
   $('preStart').classList.add('hidden'); $('lobbyBody').classList.remove('hidden');
-  $('qrImg').src = qr; $('joinUrl').textContent = joinUrl.replace(/^https?:\/\//, ''); $('roomCode').textContent = code;
-  myRoom = code; loadPacks(); window.ttrack?.('game_created');
-});
+  $('qrImg').src = qr; $('joinUrl').textContent = joinUrl.replace(/^https?:\/\//, ''); $('roomCode').textContent = code; loadPacks(); if (!resumed) window.ttrack?.('game_created');
+}
 async function loadPacks() {
   try {
     const packs = await fetch(NS + '/api/packs').then((r) => r.json());
-    const wrap = $('packs'); wrap.innerHTML = ''; selectedPack = packs[0]?.id || null;
+    const wrap = $('packs'); wrap.innerHTML = ''; selectedPack = host.pack(packs, packs[0]?.id || null);
     socket.emit('host:config', { packId: selectedPack });
     packs.forEach((p) => {
       const chip = document.createElement('div'); chip.className = 'pack-chip' + (p.id === selectedPack ? ' sel' : '');
@@ -39,7 +39,7 @@ $('startGameBtn').onclick = () => { Sound.play('go'); socket.emit('host:start', 
 socket.on('room:players', ({ players }) => {
   if (!screens.lobby.classList.contains('hidden')) {
     $('playerCount').textContent = players.length;
-    $('startGameBtn').disabled = players.length < 3;
+    $('startGameBtn').disabled = players.filter((p) => p.connected).length < 3;
     const grid = $('lobbyPlayers'); grid.innerHTML = '';
     $('emptyHint').classList.toggle('hidden', players.length >= 3);
     for (const p of players) {
@@ -62,7 +62,7 @@ function runTimer(seconds) {
 }
 
 // --- clue ---
-socket.on('bhediya:clue', ({ category, round, total, seconds }) => {
+onScreen('bhediya:clue', ({ category, round, total, seconds }) => {
   show('clue'); clearInterval(timerInt);
   $('clueRound').textContent = `Round ${round} / ${total}`;
   $('clueCategory').textContent = category;
@@ -72,7 +72,7 @@ socket.on('bhediya:clue', ({ category, round, total, seconds }) => {
 socket.on('bhediya:clueProgress', ({ submitted, total }) => { $('clueProg').textContent = `${submitted} / ${total}`; if (submitted) Sound.play('tick'); });
 
 // --- vote ---
-socket.on('bhediya:vote', ({ clues }) => {
+onScreen('bhediya:vote', ({ clues }) => {
   show('vote'); clearInterval(timerInt);
   $('voteProg').textContent = '0 / 0';
   const list = $('voteClues'); list.innerHTML = '';
@@ -89,7 +89,7 @@ socket.on('bhediya:vote', ({ clues }) => {
 socket.on('bhediya:voteProgress', ({ voted, total }) => { $('voteProg').textContent = `${voted} / ${total}`; if (voted) Sound.play('tick'); });
 
 // --- reveal ---
-socket.on('bhediya:reveal', ({ wolfName, word, caught, players }) => {
+onScreen('bhediya:reveal', ({ wolfName, word, caught, players }) => {
   show('reveal');
   const head = $('revealHead');
   head.className = 'display reveal-head ' + (caught ? 'caught' : 'escaped');
@@ -110,7 +110,7 @@ socket.on('bhediya:reveal', ({ wolfName, word, caught, players }) => {
 });
 
 // --- results ---
-socket.on('game:over', ({ results }) => {
+onScreen('game:over', ({ results }) => {
   show('results'); clearInterval(timerInt);
   const sb = $('scoreboard'); sb.innerHTML = '';
   results.forEach((p, i) => {

@@ -46,7 +46,7 @@ export function mountTadka(app, io, { port }) {
     api.broadcast('tadka:cue', payload);
     g.cueIndex += 1;
     clearTimer(room);
-    g.timer = setTimeout(() => closeCue(room, api), windowMs);
+    g.timer = api.after(() => closeCue(room, api), windowMs);
   }
 
   function closeCue(room, api) {
@@ -77,7 +77,7 @@ export function mountTadka(app, io, { port }) {
     const t = g.cueIndex / Math.max(1, g.pack.cues - 1);
     const interval = lerp(g.pack.startInterval, g.pack.endInterval, Math.min(1, t));
     clearTimer(room);
-    g.timer = setTimeout(() => fireCue(room, api), interval);
+    g.timer = api.after(() => fireCue(room, api), interval);
   }
 
   function serve(room, api) { finish(room, api, true); }
@@ -104,7 +104,7 @@ export function mountTadka(app, io, { port }) {
     api.broadcast('tadka:start', intro);
     api.broadcastPlayers();
     clearTimer(room);
-    g.timer = setTimeout(() => fireCue(room, api), LEAD_MS);
+    g.timer = api.after(() => fireCue(room, api), LEAD_MS);
   });
 
   gs.onReset((room) => { clearTimer(room); Object.assign(room.game, { phase: 'lobby', burn: 0, combo: 0, maxCombo: 0, cueIndex: 0, cur: null, screen: null }); });

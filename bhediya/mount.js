@@ -26,10 +26,18 @@ export function mountBhediya(app, io, { port }) {
   const gs = new GameServer(io, app, {
     basePath: '/bhediya',
     port,
+    minPlayers: 3,
     publicDir: join(__dirname, 'public'),
     initRoom: () => ({ pack: null, words: [], roundIndex: -1, cur: null, timer: null, hostScreen: null, playerScreen: null }),
     stateForHost: (room) => room.game.hostScreen || null,
-    stateForJoiner: (room) => room.game.playerScreen || null,
+    stateForJoiner: (room, player) => {
+      const { playerScreen, cur } = room.game;
+      if (!cur || room.state !== 'playing') return playerScreen;
+      const resume = { clue: cur.clues.get(player.id) ?? null, voted: cur.votes.get(player.id) ?? null };
+      if (playerScreen) return { ...playerScreen, resume };
+      // clue phase: the screen is this player's private role (spectators just wait)
+      return player.spectator ? null : { event: 'bhediya:role', data: roleFor(room, player.id), resume };
+    },
   });
 
   app.get('/bhediya/api/packs', (_req, res) => res.json(listPacks()));
@@ -49,7 +57,9 @@ export function mountBhediya(app, io, { port }) {
     if (g.roundIndex >= g.words.length) return finish(room, api);
     for (const p of room.players.values()) p.spectator = false;
 
-    const active = api.activePlayers();
+    // if every phone has dropped, deal to everyone — they may be on their way back
+    const here = api.activePlayers();
+    const active = here.length ? here : [...room.players.values()];
     const impostor = active[Math.floor(Math.random() * active.length)];
     g.cur = { category: g.pack.name, word: g.words[g.roundIndex], impostorKey: impostor.id, clues: new Map(), votes: new Map(), phase: 'clue' };
 
@@ -63,7 +73,7 @@ export function mountBhediya(app, io, { port }) {
     api.toHost('bhediya:clueProgress', { submitted: 0, total: active.length });
     api.broadcastPlayers();
     clearTimer(room);
-    g.timer = setTimeout(() => closeClues(room, api), CLUE_SECONDS * 1000);
+    g.timer = api.after(() => closeClues(room, api), CLUE_SECONDS * 1000);
   }
 
   function closeClues(room, api) {
@@ -76,7 +86,7 @@ export function mountBhediya(app, io, { port }) {
     g.hostScreen = g.playerScreen = { event: 'bhediya:vote', data };
     api.broadcast('bhediya:vote', data);
     api.toHost('bhediya:voteProgress', { voted: 0, total: api.activePlayers().length });
-    g.timer = setTimeout(() => closeVotes(room, api), VOTE_SECONDS * 1000);
+    g.timer = api.after(() => closeVotes(room, api), VOTE_SECONDS * 1000);
   }
 
   function closeVotes(room, api) {
@@ -105,7 +115,7 @@ export function mountBhediya(app, io, { port }) {
     g.hostScreen = g.playerScreen = { event: 'bhediya:reveal', data };
     api.broadcast('bhediya:reveal', data);
     api.broadcastPlayers();
-    g.timer = setTimeout(() => nextRound(room, api), REVEAL_SECONDS * 1000);
+    g.timer = api.after(() => nextRound(room, api), REVEAL_SECONDS * 1000);
   }
 
   function finish(room, api) {
@@ -129,11 +139,9 @@ export function mountBhediya(app, io, { port }) {
   gs.onDisconnect((room, _player, api) => {
     const cur = room.game.cur;
     if (!cur) return;
-    if (cur.phase === 'clue' && cur.clues.size >= api.activePlayers().length) closeClues(room, api);
-    else if (cur.phase === 'vote' && cur.votes.size >= api.activePlayers().length) closeVotes(room, api);
+    if (cur.phase === 'clue' && api.everyoneIn(cur.clues)) closeClues(room, api);
+    else if (cur.phase === 'vote' && api.everyoneIn(cur.votes)) closeVotes(room, api);
   });
-
-  gs.handle('bhediya:whoami', (api) => { api.socket.emit('bhediya:role', roleFor(api.room, api.player?.id)); });
 
   gs.handle('bhediya:submitClue', (api) => {
     const { room, player, payload, ack } = api;
@@ -144,7 +152,7 @@ export function mountBhediya(app, io, { port }) {
     cur.clues.set(player.id, text);
     ack?.({ ok: true });
     api.toHost('bhediya:clueProgress', { submitted: cur.clues.size, total: api.activePlayers().length });
-    if (cur.clues.size >= api.activePlayers().length) closeClues(room, api);
+    if (api.everyoneIn(cur.clues)) closeClues(room, api);
   });
 
   gs.handle('bhediya:castVote', (api) => {
@@ -156,7 +164,7 @@ export function mountBhediya(app, io, { port }) {
     cur.votes.set(player.id, suspect);
     ack?.({ ok: true });
     api.toHost('bhediya:voteProgress', { voted: cur.votes.size, total: api.activePlayers().length });
-    if (cur.votes.size >= api.activePlayers().length) closeVotes(room, api);
+    if (api.everyoneIn(cur.votes)) closeVotes(room, api);
   });
 
   return gs;

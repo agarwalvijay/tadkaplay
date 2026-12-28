@@ -1,8 +1,10 @@
 import { Sound } from '/shared/sounds.js';
+import { playerSession } from '/shared/session.js';
 import { EMOJIS, COLORS, randomName, randomAvatar } from '/shared/avatars.js';
 
 const NS = '/' + (location.pathname.split('/').filter(Boolean)[0] || '');
-const socket = io(NS);
+const session = playerSession(NS, { onLost: (msg) => { show('join'); showErr(msg); } });
+const { socket, onScreen, saved } = session;
 const $ = (id) => document.getElementById(id);
 const screens = { join: $('screen-join'), wait: $('screen-wait'), round: $('screen-round'), reveal: $('screen-reveal'), results: $('screen-results') };
 const show = (n) => { for (const k in screens) screens[k].classList.toggle('hidden', k !== n); };
@@ -23,12 +25,9 @@ const params = new URLSearchParams(location.search);
 if (params.get('room')) $('codeInput').value = params.get('room').toUpperCase();
 
 // join + reconnect
-let myId = null, myName = '', ready = false, joinedCode = null;
-socket.on('connect', () => { if (joinedCode) socket.emit('player:join', { code: joinedCode, name: myName, avatar, playerId: myId }); });
-const saved = (() => { try { return JSON.parse(localStorage.getItem('npac_player') || '{}'); } catch { return {}; } })();
-// auto-rejoin after an accidental refresh (the play URL keeps ?room=CODE)
-const reCode = (params.get('room') || '').toUpperCase();
-if (reCode && saved.playerId) { myId = saved.playerId; myName = saved.name || ''; if (saved.avatar) avatar = saved.avatar; joinedCode = reCode; }
+let myId = null, myName = '', ready = false;
+if (saved.name) $('nameInput').value = saved.name;
+if (saved.avatar) { avatar = { ...saved.avatar }; renderPicker(); updatePreview(); }
 const showErr = (m) => { const e = $('joinError'); e.textContent = m; e.classList.remove('hidden'); };
 
 $('joinBtn').onclick = () => {
@@ -36,33 +35,39 @@ $('joinBtn').onclick = () => {
   const code = $('codeInput').value.trim().toUpperCase();
   if (code.length < 4) return showErr('Enter the 4-letter room code');
   myName = ($('nameInput').value.trim() || randomName()).slice(0, 16);
-  socket.emit('player:join', { code, name: myName, avatar, playerId: saved.playerId });
+  session.join({ code, name: myName, avatar });
 };
-socket.on('player:joinError', () => showErr('Room not found — check the code.'));
-socket.on('player:joined', ({ id, code, name, avatar: av, spectator }) => {
-  myId = id; myName = name; joinedCode = code;
-  try { localStorage.setItem('npac_player', JSON.stringify({ playerId: id, name, avatar })); } catch {}
-  try { localStorage.setItem('tadka_session', JSON.stringify({ game: NS, code, playerId: id, name, at: Date.now() })); } catch {}
+socket.on('player:joined', ({ id, name, avatar: av, spectator, state, ready: isReady }) => {
+  myId = id; myName = name; avatar = { ...av }; paintReady(isReady);
   $('waitAvatar').textContent = av.emoji; $('waitAvatar').style.background = `radial-gradient(circle at 30% 25%, #ffffff66, ${av.color})`;
   $('waitName').textContent = name; $('spectatorNote').classList.toggle('hidden', !spectator);
-  show('wait'); window.ttrack?.('player_joined');
+  if (session.atLobby(state)) show('wait'); window.ttrack?.('player_joined');
 });
-$('readyBtn').onclick = () => { ready = !ready; socket.emit('player:setReady', { ready }); const b = $('readyBtn'); b.classList.toggle('is-ready', ready); b.textContent = ready ? 'Ready! ✋ (tap to cancel)' : "I'm Ready! ✋"; };
+function paintReady(r) {
+  ready = !!r;
+  const b = $('readyBtn'); b.classList.toggle('is-ready', ready);
+  b.textContent = ready ? 'Ready! ✋ (tap to cancel)' : "I'm Ready! ✋";
+}
+$('readyBtn').onclick = () => { paintReady(!ready); socket.emit('player:setReady', { ready }); };
 
 // --- round ---
 let inputs = [], submitted = false, autoTimer = null;
 function setAuto(seconds) { clearTimeout(autoTimer); autoTimer = setTimeout(() => doSubmit(true), Math.max(300, seconds * 1000 - 400)); }
-function doSubmit(auto) {
-  if (submitted) return;
+function lockRound(msg) {
   submitted = true; clearTimeout(autoTimer);
-  socket.emit('npac:submit', { answers: inputs.map((i) => i.value) }, () => {});
   inputs.forEach((i) => { i.disabled = true; });
   $('submitBtn').classList.add('hidden');
   $('roundLocked').classList.remove('hidden');
-  $('roundLocked').textContent = auto ? "⏱️ Time! Your answers are in." : '🔒 Locked in! Waiting for the others…';
+  $('roundLocked').textContent = msg;
+}
+const LOCKED = '🔒 Locked in! Waiting for the others…';
+function doSubmit(auto) {
+  if (submitted) return;
+  socket.emit('npac:submit', { answers: inputs.map((i) => i.value) }, () => {});
+  lockRound(auto ? "⏱️ Time! Your answers are in." : LOCKED);
   Sound.play('go');
 }
-socket.on('npac:round', ({ letter, categories, seconds }) => {
+onScreen('npac:round', ({ letter, categories, seconds, resync }) => {
   submitted = false;
   $('plLetter').textContent = letter;
   const f = $('fields'); f.innerHTML = ''; inputs = [];
@@ -74,12 +79,13 @@ socket.on('npac:round', ({ letter, categories, seconds }) => {
   });
   $('submitBtn').classList.remove('hidden'); $('roundLocked').classList.add('hidden');
   show('round'); setAuto(seconds);
-});
+  if (resync?.answers) { inputs.forEach((inp, i) => { inp.value = resync.answers[i] || ''; }); lockRound(LOCKED); }
+}, ({ seconds }) => { if (!submitted) setAuto(seconds); }); // reconnected mid-typing: keep the words, fix the clock
 $('submitBtn').onclick = () => doSubmit(false);
 socket.on('npac:stopped', ({ seconds }) => { if (!submitted) setAuto(seconds); });
 
 // --- reveal ---
-socket.on('npac:reveal', ({ rows }) => {
+onScreen('npac:reveal', ({ rows }) => {
   const me = rows.find((r) => r.playerId === myId);
   $('rMsg').textContent = me ? 'Pencils down!' : 'Round over!';
   $('rScore').textContent = me ? `+${me.roundTotal} this round` : '';
@@ -88,12 +94,11 @@ socket.on('npac:reveal', ({ rows }) => {
 });
 
 // --- results ---
-socket.on('game:over', ({ results }) => {
+onScreen('game:over', ({ results }) => {
   const idx = results.findIndex((p) => p.id === myId); const me = results[idx] || {};
   $('rankBig').textContent = idx === 0 ? '🏆 #1' : (idx >= 0 ? '#' + (idx + 1) : '—');
   $('resultAvatar').textContent = avatar.emoji; $('resultAvatar').style.background = `radial-gradient(circle at 30% 25%, #ffffff66, ${avatar.color})`;
   $('resultName').textContent = myName; $('resultScore').textContent = (me.score || 0).toLocaleString();
   show('results');
 });
-socket.on('game:lobby', () => { ready = false; const b = $('readyBtn'); b.classList.remove('is-ready'); b.textContent = "I'm Ready! ✋"; show('wait'); });
-socket.on('host:left', () => showErr('Host left. Refresh to join a new game.'));
+socket.on('game:lobby', () => { paintReady(false); show('wait'); });

@@ -22,6 +22,7 @@ Biggest score wins the podium. 🏆
 ## Run it
 
 ```bash
+( cd .. && npm install )   # shared lobby/session code lives in the hub
 npm install
 npm start
 ```

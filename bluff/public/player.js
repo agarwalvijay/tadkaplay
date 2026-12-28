@@ -1,10 +1,12 @@
 import { Sound } from '/shared/sounds.js';
+import { playerSession } from '/shared/session.js';
 import { EMOJIS, COLORS, randomName, randomAvatar } from '/shared/avatars.js';
 import { spawnBgLetters } from '/shared/fx.js';
 
 spawnBgLetters(10);
 const NS = '/' + (location.pathname.split('/').filter(Boolean)[0] || '');
-const socket = io(NS);
+const session = playerSession(NS, { onLost: (msg) => { show('join'); showErr(msg); } });
+const { socket, onScreen, saved } = session;
 
 const $ = (id) => document.getElementById(id);
 const screens = {
@@ -45,17 +47,11 @@ const params = new URLSearchParams(location.search);
 if (params.get('room')) $('codeInput').value = params.get('room').toUpperCase();
 
 // --- join ----------------------------------------------------------------
-let myId = null, myName = '', ready = false, joinedCode = null;
+let myId = null, myName = '', ready = false;
 let myLie = '', myVoteIdx = null, iKnewIt = false;
-// re-join automatically if the socket reconnects (e.g. after a screen lock)
-socket.on('connect', () => {
-  if (joinedCode) socket.emit('player:join', { code: joinedCode, name: myName, avatar, playerId: myId });
-});
 
-const saved = (() => { try { return JSON.parse(localStorage.getItem('bluff_player') || '{}'); } catch { return {}; } })();
-// auto-rejoin after an accidental refresh (the play URL keeps ?room=CODE)
-const reCode = (params.get('room') || '').toUpperCase();
-if (reCode && saved.playerId) { myId = saved.playerId; myName = saved.name || ''; if (saved.avatar) avatar = saved.avatar; joinedCode = reCode; }
+if (saved.name) $('nameInput').value = saved.name;
+if (saved.avatar) { avatar = { ...saved.avatar }; renderPicker(); updatePreview(); }
 
 function showErr(m) { const e = $('joinError'); e.textContent = m; e.classList.remove('hidden'); }
 
@@ -64,37 +60,39 @@ $('joinBtn').onclick = () => {
   const code = $('codeInput').value.trim().toUpperCase();
   if (code.length < 4) return showErr('Enter the 4-letter room code');
   myName = ($('nameInput').value.trim() || randomName()).slice(0, 16);
-  socket.emit('player:join', { code, name: myName, avatar, playerId: saved.playerId });
+  session.join({ code, name: myName, avatar });
 };
 
-socket.on('player:joinError', () => showErr('Room not found — check the code.'));
-socket.on('player:joined', ({ id, code, name, avatar: av, spectator }) => {
-  myId = id; myName = name; joinedCode = code;
-  try { localStorage.setItem('bluff_player', JSON.stringify({ playerId: id, name, avatar })); } catch {}
-  try { localStorage.setItem('tadka_session', JSON.stringify({ game: NS, code, playerId: id, name, at: Date.now() })); } catch {}
+socket.on('player:joined', ({ id, name, avatar: av, spectator, state, ready: isReady }) => {
+  myId = id; myName = name; avatar = { ...av }; paintReady(isReady);
   $('waitAvatar').textContent = av.emoji;
   $('waitAvatar').style.background = `radial-gradient(circle at 30% 25%, #ffffff66, ${av.color})`;
   $('waitName').textContent = name;
   $('spectatorNote').classList.toggle('hidden', !spectator);
-  show('wait');
+  if (session.atLobby(state)) show('wait');
   window.ttrack?.('player_joined');
 });
 
-$('readyBtn').onclick = () => {
-  ready = !ready;
-  socket.emit('player:setReady', { ready });
-  const b = $('readyBtn');
-  b.classList.toggle('is-ready', ready);
+function paintReady(r) {
+  ready = !!r;
+  const b = $('readyBtn'); b.classList.toggle('is-ready', ready);
   b.textContent = ready ? 'Ready! ✋ (tap to cancel)' : "I'm Ready! ✋";
-};
+}
+$('readyBtn').onclick = () => { paintReady(!ready); socket.emit('player:setReady', { ready }); };
 
 // --- lie phase -----------------------------------------------------------
-socket.on('bluff:lie', ({ q }) => {
-  myLie = ''; myVoteIdx = null; iKnewIt = false;
+// after a refresh: what this player had already done this round
+function restore(r) {
+  if (!r) return;
+  myLie = r.lie || ''; iKnewIt = !!r.knewIt; myVoteIdx = r.voteIdx ?? null;
+}
+onScreen('bluff:lie', ({ q, resync }) => {
+  myLie = ''; myVoteIdx = null; iKnewIt = false; restore(resync);
   $('lieQ').textContent = q;
   $('lieInput').value = ''; $('lieInput').disabled = false;
   $('lieSubmit').classList.remove('hidden'); $('lieSubmit').disabled = false;
   $('lieLocked').classList.add('hidden');
+  if (myLie || iKnewIt) { $('lieInput').value = myLie; lockLie(); }
   show('lie');
 });
 $('lieSubmit').onclick = () => {
@@ -113,7 +111,8 @@ function lockLie() {
 }
 
 // --- vote phase ----------------------------------------------------------
-socket.on('bluff:vote', ({ q, options }) => {
+onScreen('bluff:vote', ({ q, options, resync }) => {
+  restore(resync);
   $('voteQ').textContent = q;
   $('voteLocked').classList.add('hidden');
   const wrap = $('voteOpts'); wrap.innerHTML = '';
@@ -131,6 +130,7 @@ socket.on('bluff:vote', ({ q, options }) => {
     };
     wrap.appendChild(b);
   });
+  if (myVoteIdx != null) lockVote(wrap.children[myVoteIdx]);
   show('vote');
 });
 function lockVote(picked) {
@@ -141,7 +141,8 @@ function lockVote(picked) {
 }
 
 // --- reveal --------------------------------------------------------------
-socket.on('bluff:reveal', ({ answer, options }) => {
+onScreen('bluff:reveal', ({ answer, options, resync }) => {
+  restore(resync);
   $('revealAnswer').textContent = answer;
   let pts = 0; const lines = [];
   if (iKnewIt) { pts += 1000; lines.push('🧠 You knew the truth!'); }
@@ -157,7 +158,7 @@ socket.on('bluff:reveal', ({ answer, options }) => {
 });
 
 // --- results -------------------------------------------------------------
-socket.on('game:over', ({ results }) => {
+onScreen('game:over', ({ results }) => {
   const idx = results.findIndex((p) => p.id === myId);
   const me = results[idx] || {};
   $('rankBig').textContent = idx === 0 ? '🏆 #1' : (idx >= 0 ? '#' + (idx + 1) : '—');
@@ -169,8 +170,6 @@ socket.on('game:over', ({ results }) => {
 });
 
 socket.on('game:lobby', () => {
-  ready = false;
-  const b = $('readyBtn'); b.classList.remove('is-ready'); b.textContent = "I'm Ready! ✋";
+  paintReady(false);
   show('wait');
 });
-socket.on('host:left', () => showErr('Host left. Refresh to join a new game.'));

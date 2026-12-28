@@ -1,11 +1,15 @@
 import { Sound } from '/shared/sounds.js';
+import { playerSession } from '/shared/session.js';
 import { EMOJIS, COLORS, randomName, randomAvatar } from '/shared/avatars.js';
 import { spawnBgLetters } from '/shared/fx.js';
 
 spawnBgLetters(12);
 // Connect to this game's socket namespace, derived from the URL prefix
 // (e.g. /wordcombos/play -> '/wordcombos'), so the game runs inside the hub.
-const socket = io('/' + (location.pathname.split('/').filter(Boolean)[0] || ''));
+const session = playerSession('/' + (location.pathname.split('/').filter(Boolean)[0] || ''), {
+  onLost: (msg) => { clearInterval(timerInt); show('join'); showJoinError(msg); },
+});
+const { socket, onScreen, saved } = session;
 const $ = (id) => document.getElementById(id);
 
 const screens = {
@@ -42,20 +46,8 @@ const params = new URLSearchParams(location.search);
 if (params.get('room')) $('codeInput').value = params.get('room').toUpperCase();
 
 // saved identity
-try {
-  const saved = JSON.parse(localStorage.getItem('wc_profile') || '{}');
-  if (saved.name) $('nameInput').value = saved.name;
-  if (saved.avatar) state.avatar = saved.avatar;
-} catch {}
-// auto-rejoin after an accidental refresh (the play URL keeps ?room=CODE)
-{
-  const reCode = (params.get('room') || '').toUpperCase();
-  const rePid = sessionStorage.getItem('wc_pid');
-  if (reCode && rePid) {
-    state.myId = rePid; state.joinedCode = reCode;
-    try { const s = JSON.parse(localStorage.getItem('wc_profile') || '{}'); state.myName = s.name || ''; if (s.avatar) state.avatar = s.avatar; } catch {}
-  }
-}
+if (saved.name) $('nameInput').value = saved.name;
+if (saved.avatar) state.avatar = { ...saved.avatar };
 // no default name — leave the field empty (placeholder). If left blank at
 // join, a random name is used (see joinBtn handler).
 
@@ -111,9 +103,7 @@ $('joinBtn').addEventListener('click', () => {
   const code = $('codeInput').value.toUpperCase().trim();
   const name = $('nameInput').value.trim() || randomName();
   if (code.length !== 4) { showJoinError('Enter the 4-letter room code'); return; }
-  localStorage.setItem('wc_profile', JSON.stringify({ name, avatar: state.avatar }));
-  const playerId = sessionStorage.getItem('wc_pid');
-  socket.emit('player:join', { code, name, avatar: state.avatar, playerId });
+  session.join({ code, name, avatar: state.avatar });
 });
 function showJoinError(msg) {
   const el = $('joinError');
@@ -121,37 +111,32 @@ function showJoinError(msg) {
   Sound.play('error');
 }
 
-// re-join automatically if the socket reconnects (e.g. after a screen lock)
-socket.on('connect', () => {
-  if (state.joinedCode) socket.emit('player:join', { code: state.joinedCode, name: state.myName, avatar: state.avatar, playerId: state.myId });
-});
-socket.on('player:joinError', () => showJoinError("Couldn't find that room. Check the code!"));
-
-socket.on('player:joined', ({ id, code, name, avatar, state: gameState, spectator }) => {
+socket.on('player:joined', ({ id, name, avatar, state: gameState, spectator, ready: isReady }) => {
   state.myId = id;
-  state.joinedCode = code;
-  state.myName = name;
   state.spectator = spectator;
+  state.avatar = { ...avatar };
   window.ttrack?.('player_joined');
-  sessionStorage.setItem('wc_pid', id);
-  try { localStorage.setItem('tadka_session', JSON.stringify({ game: '/wordcombos', code, playerId: id, name, at: Date.now() })); } catch {}
   styleAvatar($('waitAvatar'), avatar);
   $('waitName').textContent = name;
   styleAvatar($('resultAvatar'), avatar);
   $('resultName').textContent = name;
   $('spectatorNote').classList.toggle('hidden', !spectator);
   $('readyBtn').classList.toggle('hidden', spectator);
-  if (gameState === 'lobby') { show('wait'); Sound.play('join'); }
+  paintReady(isReady);
+  if (session.atLobby(gameState)) { show('wait'); Sound.play('join'); }
 });
 
 // ready toggle
 let ready = false;
-$('readyBtn').addEventListener('click', () => {
-  ready = !ready;
-  socket.emit('player:setReady', { ready });
+function paintReady(r) {
+  ready = !!r;
   const b = $('readyBtn');
   b.classList.toggle('is-ready', ready);
   b.textContent = ready ? "Ready! (tap to cancel) ✓" : "I'm Ready! ✋";
+}
+$('readyBtn').addEventListener('click', () => {
+  paintReady(!ready);
+  socket.emit('player:setReady', { ready });
   Sound.play(ready ? 'success' : 'select');
 });
 
@@ -169,7 +154,7 @@ socket.on('room:players', ({ players, state: gameState }) => {
 // ---------------------------------------------------------------------------
 // Countdown
 // ---------------------------------------------------------------------------
-socket.on('game:countdown', ({ seconds }) => {
+onScreen('game:countdown', ({ seconds }) => {
   if (state.spectator) return;
   show('countdown');
   let n = seconds;
@@ -179,7 +164,7 @@ socket.on('game:countdown', ({ seconds }) => {
     el.classList.remove('count-anim'); void el.offsetWidth; el.classList.add('count-anim');
     Sound.play(n > 0 ? 'countdown' : 'go');
     n--;
-    if (n >= -1) setTimeout(step, 1000);
+    if (n >= -1 && !screens.countdown.classList.contains('hidden')) setTimeout(step, 1000);
   };
   step();
 });
@@ -192,19 +177,24 @@ let myWords = 0;
 let found = new Set();
 let timerInt = null;
 
-socket.on('game:start', (data) => {
+onScreen('game:start', (data) => {
   state.size = data.size;
   state.display = data.display;
-  state.endsAt = data.endsAt;
+  state.endsAt = Date.now() + data.endsIn;
   state.duration = data.duration;
-  state.spectator = !!data.spectator;
-  myScore = 0; myWords = 0; found = new Set();
-  $('hudScore').textContent = '0';
-  $('hudWords').textContent = '0';
+  setProgress(data.resync?.score || 0, data.resync?.words || []);
   buildBoard();
   show('play');
   startTimer();
+}, ({ endsIn, resync }) => { // reconnected: same grid, keep the board as it is
+  state.endsAt = Date.now() + endsIn;
+  setProgress(resync.score, resync.words);
 });
+function setProgress(score, words) {
+  myScore = score; myWords = words.length; found = new Set(words);
+  $('hudScore').textContent = myScore.toLocaleString();
+  $('hudWords').textContent = myWords;
+}
 
 function buildBoard() {
   const board = $('board');
@@ -423,7 +413,7 @@ window.addEventListener('resize', () => { if (path.length) drawTrail(); });
 // ---------------------------------------------------------------------------
 // Results
 // ---------------------------------------------------------------------------
-socket.on('game:over', ({ results }) => {
+onScreen('game:over', ({ results }) => {
   clearInterval(timerInt);
   const me = results.find((r) => r.id === state.myId);
   show('results');
@@ -450,16 +440,9 @@ socket.on('game:over', ({ results }) => {
 });
 
 socket.on('game:lobby', () => {
-  ready = false;
-  $('readyBtn').classList.remove('is-ready');
-  $('readyBtn').textContent = "I'm Ready! ✋";
+  paintReady(false);
   state.spectator = false;
   $('spectatorNote').classList.add('hidden');
   $('readyBtn').classList.remove('hidden');
   show('wait');
-});
-
-socket.on('host:left', () => {
-  setToast('Host left the game', 'bad');
-  setTimeout(() => location.reload(), 1500);
 });

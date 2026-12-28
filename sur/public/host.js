@@ -1,10 +1,12 @@
+import { hostSession } from '/shared/session.js';
 import { confettiBurst, spawnBgLetters } from '/shared/fx.js';
 import { createBand } from '/sur/instruments.js';
 import { getInstrument } from '/sur/instruments-data.js';
 
 spawnBgLetters(10);
 const NS = '/' + (location.pathname.split('/').filter(Boolean)[0] || '');
-const socket = io(NS);
+const host = hostSession(NS, { onRoom: (info, resumed) => drawRoom(info, resumed) });
+const { socket, onScreen } = host;
 const $ = (id) => document.getElementById(id);
 const screens = { lobby: $('screen-lobby'), play: $('screen-play'), results: $('screen-results') };
 const show = (n) => { for (const k in screens) screens[k].classList.toggle('hidden', k !== n); };
@@ -15,21 +17,19 @@ function shade(hex, pct) { const n = parseInt(hex.slice(1), 16); let r = (n >> 1
 function avatarEl(av, cls = '') { const d = document.createElement('div'); d.className = 'avatar ' + cls; d.style.background = `radial-gradient(circle at 30% 25%, ${shade(av.color, 30)}, ${av.color})`; d.textContent = av.emoji; return d; }
 
 // --- lobby ---
-let myRoom = null, lineup = [];
-socket.on('connect', () => { if (myRoom) socket.emit('host:reclaim', { code: myRoom }); });
+let lineup = [];
 $('createBtn').onclick = () => { band.unlock(); socket.emit('host:create'); };
-socket.on('host:created', ({ code, joinUrl, qr }) => {
+function drawRoom({ code, joinUrl, qr }, resumed) {
   $('preStart').classList.add('hidden'); $('lobbyBody').classList.remove('hidden');
-  $('qrImg').src = qr; $('joinUrl').textContent = joinUrl.replace(/^https?:\/\//, ''); $('roomCode').textContent = code;
-  myRoom = code; window.ttrack?.('game_created');
-});
+  $('qrImg').src = qr; $('joinUrl').textContent = joinUrl.replace(/^https?:\/\//, ''); $('roomCode').textContent = code; if (!resumed) window.ttrack?.('game_created');
+}
 $('startGameBtn').onclick = () => socket.emit('host:start');
 
 socket.on('room:players', ({ players }) => {
   lineup = players;
   if (!screens.lobby.classList.contains('hidden')) {
     $('playerCount').textContent = players.length;
-    $('startGameBtn').disabled = players.length < 2;
+    $('startGameBtn').disabled = players.filter((p) => p.connected).length < 2;
     const grid = $('lobbyPlayers'); grid.innerHTML = '';
     $('emptyHint').classList.toggle('hidden', players.length > 0);
     for (const p of players) {
@@ -68,7 +68,12 @@ function runTimer(seconds) {
 }
 
 // --- phases ---
-socket.on('sur:phase', (p) => {
+onScreen('sur:phase', (p) => {
+  if (p.resync) { // refreshed host: set the stage (sound needs a tap first — browser rule)
+    show('play'); renderBand(lineup);
+    document.addEventListener('pointerdown', () => band.unlock(), { once: true });
+    if (p.phase === 'solo') band.startLoop();
+  }
   if (p.phase === 'jam') {
     show('play'); $('voteWrap').classList.add('hidden');
     $('phaseBanner').textContent = '🎶 JAM TIME — everyone play!';
@@ -90,7 +95,7 @@ socket.on('sur:play', ({ playerId, inst, pad }) => { band.hit(inst, pad); flash(
 socket.on('sur:voteProgress', ({ voted, total }) => { $('voteProg').textContent = `${voted} / ${total}`; });
 
 // --- results ---
-socket.on('game:over', ({ results }) => {
+onScreen('game:over', ({ results }) => {
   show('results'); clearInterval(timerInt); band.stopLoop();
   const sb = $('scoreboard'); sb.innerHTML = '';
   results.forEach((p, i) => {

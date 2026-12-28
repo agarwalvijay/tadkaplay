@@ -1,9 +1,11 @@
 import { Sound } from '/shared/sounds.js';
+import { hostSession } from '/shared/session.js';
 import { confettiBurst, spawnBgLetters } from '/shared/fx.js';
 
 spawnBgLetters(16);
 const NS = '/' + (location.pathname.split('/').filter(Boolean)[0] || '');
-const socket = io(NS);
+const host = hostSession(NS, { onRoom: (info, resumed) => drawRoom(info, resumed) });
+const { socket, onScreen } = host;
 const $ = (id) => document.getElementById(id);
 const screens = { lobby: $('screen-lobby'), write: $('screen-write'), vote: $('screen-vote'), reveal: $('screen-reveal'), results: $('screen-results') };
 const show = (n) => { for (const k in screens) screens[k].classList.toggle('hidden', k !== n); };
@@ -15,18 +17,16 @@ function shade(hex, pct) { const n = parseInt(hex.slice(1), 16); let r = (n >> 1
 function avatarEl(av, cls = '') { const d = document.createElement('div'); d.className = 'avatar ' + cls; d.style.background = `radial-gradient(circle at 30% 25%, ${shade(av.color, 30)}, ${av.color})`; d.textContent = av.emoji; return d; }
 
 // --- lobby ---
-let selectedPack = null, myRoom = null;
-socket.on('connect', () => { if (myRoom) socket.emit('host:reclaim', { code: myRoom }); });
+let selectedPack = null;
 $('createBtn').onclick = () => { Sound.unlock(); Sound.startMusic(); socket.emit('host:create'); };
-socket.on('host:created', ({ code, joinUrl, qr }) => {
+function drawRoom({ code, joinUrl, qr }, resumed) {
   $('preStart').classList.add('hidden'); $('lobbyBody').classList.remove('hidden');
-  $('qrImg').src = qr; $('joinUrl').textContent = joinUrl.replace(/^https?:\/\//, ''); $('roomCode').textContent = code;
-  myRoom = code; loadPacks(); window.ttrack?.('game_created');
-});
+  $('qrImg').src = qr; $('joinUrl').textContent = joinUrl.replace(/^https?:\/\//, ''); $('roomCode').textContent = code; loadPacks(); if (!resumed) window.ttrack?.('game_created');
+}
 async function loadPacks() {
   try {
     const packs = await fetch(NS + '/api/packs').then((r) => r.json());
-    const wrap = $('packs'); wrap.innerHTML = ''; selectedPack = packs[0]?.id || null;
+    const wrap = $('packs'); wrap.innerHTML = ''; selectedPack = host.pack(packs, packs[0]?.id || null);
     socket.emit('host:config', { packId: selectedPack });
     packs.forEach((p) => {
       const chip = document.createElement('div'); chip.className = 'pack-chip' + (p.id === selectedPack ? ' sel' : '');
@@ -41,7 +41,7 @@ $('startGameBtn').onclick = () => { Sound.play('go'); socket.emit('host:start', 
 socket.on('room:players', ({ players }) => {
   if (!screens.lobby.classList.contains('hidden')) {
     $('playerCount').textContent = players.length;
-    $('startGameBtn').disabled = players.length < 2;
+    $('startGameBtn').disabled = players.filter((p) => p.connected).length < 2;
     const grid = $('lobbyPlayers'); grid.innerHTML = '';
     $('emptyHint').classList.toggle('hidden', players.length > 0);
     for (const p of players) {
@@ -64,7 +64,7 @@ function runTimer(ring, text, wrap, seconds) {
 }
 
 // --- write ---
-socket.on('fill:write', ({ prompt, round, total, seconds }) => {
+onScreen('fill:write', ({ prompt, round, total, seconds }) => {
   show('write');
   $('writeRound').textContent = `Round ${round} / ${total}`;
   $('writeQ').innerHTML = promptHTML(prompt);
@@ -75,7 +75,7 @@ socket.on('fill:write', ({ prompt, round, total, seconds }) => {
 socket.on('fill:writeProgress', ({ submitted, total }) => { $('writeProg').textContent = `${submitted} / ${total}`; if (submitted > 0) Sound.play('tick'); });
 
 // --- vote ---
-socket.on('fill:vote', ({ prompt, options, round, total }) => {
+onScreen('fill:vote', ({ prompt, options, round, total }) => {
   show('vote'); clearInterval(timerInt);
   $('voteRound').textContent = `Round ${round} / ${total}`;
   $('voteQ').innerHTML = promptHTML(prompt);
@@ -91,7 +91,7 @@ socket.on('fill:vote', ({ prompt, options, round, total }) => {
 socket.on('fill:voteProgress', ({ voted, total }) => { $('voteProg').textContent = `${voted} / ${total}`; if (voted > 0) Sound.play('tick'); });
 
 // --- reveal ---
-socket.on('fill:reveal', ({ prompt, options }) => {
+onScreen('fill:reveal', ({ prompt, options }) => {
   show('reveal');
   $('revealQ').innerHTML = promptHTML(prompt);
   const list = $('revealOpts'); list.innerHTML = '';
@@ -107,7 +107,7 @@ socket.on('fill:reveal', ({ prompt, options }) => {
 });
 
 // --- results ---
-socket.on('game:over', ({ results }) => {
+onScreen('game:over', ({ results }) => {
   show('results'); clearInterval(timerInt);
   const sb = $('scoreboard'); sb.innerHTML = '';
   results.forEach((p, i) => {

@@ -24,10 +24,14 @@ export function mountSur(app, io, { port }) {
   const gs = new GameServer(io, app, {
     basePath: '/sur',
     port,
+    minPlayers: 2,
     publicDir: join(__dirname, 'public'),
     initRoom: () => ({ timer: null, phase: 'lobby', order: [], soloIndex: 0, jammers: new Set(), votes: new Map(), screen: null }),
     mapPlayer: (p) => ({ instrument: p.instId || null }),
-    stateForJoiner: (room) => room.game.screen || null,
+    stateForJoiner: (room, player) => {
+      const { screen, votes } = room.game;
+      return screen && { ...screen, resume: { voted: votes.get(player.id) ?? null } };
+    },
     stateForHost: (room) => room.game.screen || null,
   });
 
@@ -41,7 +45,7 @@ export function mountSur(app, io, { port }) {
     api.broadcast('sur:phase', payload);
     api.broadcastPlayers();
     clearTimer(room);
-    g.timer = setTimeout(() => startSolos(room, api), JAM_SECONDS * 1000);
+    g.timer = api.after(() => startSolos(room, api), JAM_SECONDS * 1000);
   }
 
   function startSolos(room, api) {
@@ -51,13 +55,14 @@ export function mountSur(app, io, { port }) {
   }
   function nextSolo(room, api) {
     const g = room.game;
+    while (g.soloIndex < g.order.length && api.activePlayers().length && !api.isPresent(g.order[g.soloIndex])) g.soloIndex += 1;
     if (g.soloIndex >= g.order.length) return startVote(room, api);
     const key = g.order[g.soloIndex];
     const payload = { phase: 'solo', soloId: key, soloName: nameOf(room, key), index: g.soloIndex + 1, total: g.order.length, seconds: SOLO_SECONDS };
     g.screen = { event: 'sur:phase', data: payload };
     api.broadcast('sur:phase', payload);
     clearTimer(room);
-    g.timer = setTimeout(() => { g.soloIndex += 1; nextSolo(room, api); }, SOLO_SECONDS * 1000);
+    g.timer = api.after(() => { g.soloIndex += 1; nextSolo(room, api); }, SOLO_SECONDS * 1000);
   }
 
   function startVote(room, api) {
@@ -69,7 +74,7 @@ export function mountSur(app, io, { port }) {
     api.broadcast('sur:phase', payload);
     api.toHost('sur:voteProgress', { voted: 0, total: api.activePlayers().length });
     clearTimer(room);
-    g.timer = setTimeout(() => finish(room, api), VOTE_SECONDS * 1000);
+    g.timer = api.after(() => finish(room, api), VOTE_SECONDS * 1000);
   }
 
   function finish(room, api) {
@@ -103,7 +108,7 @@ export function mountSur(app, io, { port }) {
   });
 
   gs.onDisconnect((room, _player, api) => {
-    if (room.game.phase === 'vote' && room.game.votes.size >= api.activePlayers().length) finish(room, api);
+    if (room.game.phase === 'vote' && api.everyoneIn(room.game.votes)) finish(room, api);
   });
 
   // a phone asks which instrument it has (on join / reconnect)
@@ -117,7 +122,7 @@ export function mountSur(app, io, { port }) {
     const { room, player, payload } = api;
     if (!player || (room.game.phase !== 'jam' && room.game.phase !== 'solo')) return;
     room.game.jammers.add(player.id);
-    api.toHost('sur:play', { playerId: player.id, name: player.name, inst: player.instId, pad: Number(payload?.pad) || 0 });
+    api.toHostVolatile('sur:play', { playerId: player.id, name: player.name, inst: player.instId, pad: Number(payload?.pad) || 0 });
   });
 
   gs.handle('sur:castVote', (api) => {
@@ -128,7 +133,7 @@ export function mountSur(app, io, { port }) {
     room.game.votes.set(player.id, votee);
     ack?.({ ok: true });
     api.toHost('sur:voteProgress', { voted: room.game.votes.size, total: api.activePlayers().length });
-    if (room.game.votes.size >= api.activePlayers().length) finish(room, api);
+    if (api.everyoneIn(room.game.votes)) finish(room, api);
   });
 
   return gs;

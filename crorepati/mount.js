@@ -24,7 +24,12 @@ export function mountCrorepati(app, io, { port }) {
     port,
     publicDir: join(__dirname, 'public'),
     initRoom: () => ({ timer: null, cur: null, ladder: [], roundIndex: -1 }),
-    stateForJoiner: (room) => room.game.screen || null,
+    stateForJoiner: (room, player) => {
+      const { screen, cur } = room.game;
+      if (!screen) return null;
+      if (!cur || room.state !== 'playing') return screen;
+      return { ...screen, resume: { choice: cur.answers.get(player.id)?.choice ?? null } };
+    },
     stateForHost: (room) => room.game.screen || null,
   });
 
@@ -55,7 +60,7 @@ export function mountCrorepati(app, io, { port }) {
     api.toHost('kbc:progress', { answered: 0, total: api.activePlayers().length });
     api.broadcastPlayers();
     clearTimer(room);
-    room.game.timer = setTimeout(() => closeQuestion(room, api), ANSWER_SECONDS * 1000);
+    room.game.timer = api.after(() => closeQuestion(room, api), ANSWER_SECONDS * 1000);
   }
 
   function closeQuestion(room, api) {
@@ -79,6 +84,8 @@ export function mountCrorepati(app, io, { port }) {
     if (fastest) addScore(room, fastest.key, Math.round(cur.value * 0.25));
 
     const revealPayload = {
+      round: room.game.roundIndex + 1, total: room.game.ladder.length,
+      q: cur.q, options: cur.options, // so a rejoiner can draw the question too
       answer: cur.answer, tally, value: cur.value,
       correct: correctNames,
       fastest: fastest ? nameOf(room, fastest.key) : null,
@@ -87,7 +94,7 @@ export function mountCrorepati(app, io, { port }) {
     room.game.screen = { event: 'kbc:reveal', data: revealPayload };
     api.broadcast('kbc:reveal', revealPayload);
     api.broadcastPlayers();
-    room.game.timer = setTimeout(() => nextQuestion(room, api), REVEAL_SECONDS * 1000);
+    room.game.timer = api.after(() => nextQuestion(room, api), REVEAL_SECONDS * 1000);
   }
 
   function finish(room, api) {
@@ -110,7 +117,7 @@ export function mountCrorepati(app, io, { port }) {
   // a player leaving shouldn't hold up the question
   gs.onDisconnect((room, _player, api) => {
     const cur = room.game.cur;
-    if (cur && cur.phase === 'answer' && cur.answers.size >= api.activePlayers().length) closeQuestion(room, api);
+    if (cur && cur.phase === 'answer' && api.everyoneIn(cur.answers)) closeQuestion(room, api);
   });
 
   gs.handle('kbc:answer', (api) => {
@@ -119,11 +126,11 @@ export function mountCrorepati(app, io, { port }) {
     if (!cur || cur.phase !== 'answer' || !player || player.spectator) return ack?.({ ok: false });
     if (cur.answers.has(player.id)) return ack?.({ ok: true, already: true });
     const choice = Number(payload?.choice);
-    if (!(choice >= 0 && choice <= 3)) return ack?.({ ok: false });
+    if (!(Number.isInteger(choice) && choice >= 0 && choice <= 3)) return ack?.({ ok: false });
     cur.answers.set(player.id, { choice, time: Date.now() - cur.startedAt });
     ack?.({ ok: true });
     api.toHost('kbc:progress', { answered: cur.answers.size, total: api.activePlayers().length });
-    if (cur.answers.size >= api.activePlayers().length) closeQuestion(room, api);
+    if (api.everyoneIn(cur.answers)) closeQuestion(room, api);
   });
 
   return gs;

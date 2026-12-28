@@ -1,9 +1,11 @@
 import { Sound } from '/shared/sounds.js';
+import { hostSession } from '/shared/session.js';
 import { confettiBurst, spawnBgLetters } from '/shared/fx.js';
 
 spawnBgLetters(16);
 const NS = '/' + (location.pathname.split('/').filter(Boolean)[0] || '');
-const socket = io(NS);
+const host = hostSession(NS, { onRoom: (info, resumed) => drawRoom(info, resumed) });
+const { socket, onScreen } = host;
 
 const $ = (id) => document.getElementById(id);
 const screens = {
@@ -31,27 +33,23 @@ function avatarEl(av, cls = '') {
 
 // --- lobby ---------------------------------------------------------------
 let selectedPack = null;
-let myRoom = null;
-// reclaim the room if our socket reconnects (e.g. after a screen lock)
-socket.on('connect', () => { if (myRoom) socket.emit('host:reclaim', { code: myRoom }); });
 $('createBtn').onclick = () => { Sound.unlock(); Sound.startMusic(); socket.emit('host:create'); };
 
-socket.on('host:created', ({ code, joinUrl, qr }) => {
+function drawRoom({ code, joinUrl, qr }, resumed) {
   $('preStart').classList.add('hidden');
   $('lobbyBody').classList.remove('hidden');
   $('qrImg').src = qr;
   $('joinUrl').textContent = joinUrl.replace(/^https?:\/\//, '');
   $('roomCode').textContent = code;
-  myRoom = code;
   loadPacks();
-  window.ttrack?.('game_created');
-});
+  if (!resumed) window.ttrack?.('game_created');
+}
 
 async function loadPacks() {
   try {
     const packs = await fetch(NS + '/api/packs').then((r) => r.json());
     const wrap = $('packs'); wrap.innerHTML = '';
-    selectedPack = packs[0]?.id || null;
+    selectedPack = host.pack(packs, packs[0]?.id || null);
     socket.emit('host:config', { packId: selectedPack }); // default before any auto-start
     packs.forEach((p) => {
       const chip = document.createElement('div');
@@ -74,7 +72,7 @@ $('startGameBtn').onclick = () => { Sound.play('go'); socket.emit('host:start', 
 socket.on('room:players', ({ players }) => {
   if (!screens.lobby.classList.contains('hidden')) {
     $('playerCount').textContent = players.length;
-    $('startGameBtn').disabled = players.length === 0;
+    $('startGameBtn').disabled = players.filter((p) => p.connected).length < 1;
     const grid = $('lobbyPlayers'); grid.innerHTML = '';
     $('emptyHint').classList.toggle('hidden', players.length > 0);
     for (const p of players) {
@@ -100,7 +98,7 @@ function runTimer(ring, text, wrap, seconds) {
 }
 
 // --- lie phase -----------------------------------------------------------
-socket.on('bluff:lie', ({ q, round, total, seconds }) => {
+onScreen('bluff:lie', ({ q, round, total, seconds }) => {
   show('lie');
   $('lieRound').textContent = `Round ${round} / ${total}`;
   $('lieQ').textContent = q;
@@ -114,7 +112,7 @@ socket.on('bluff:lieProgress', ({ submitted, total }) => {
 });
 
 // --- vote phase ----------------------------------------------------------
-socket.on('bluff:vote', ({ q, options, round, total }) => {
+onScreen('bluff:vote', ({ q, options, round, total }) => {
   show('vote');
   clearInterval(timerInt);
   $('voteRound').textContent = `Round ${round} / ${total}`;
@@ -135,7 +133,7 @@ socket.on('bluff:voteProgress', ({ voted, total }) => {
 });
 
 // --- reveal --------------------------------------------------------------
-socket.on('bluff:reveal', ({ q, options }) => {
+onScreen('bluff:reveal', ({ q, options }) => {
   show('reveal');
   $('revealQ').textContent = q;
   const list = $('revealOpts'); list.innerHTML = '';
@@ -154,7 +152,7 @@ socket.on('bluff:reveal', ({ q, options }) => {
 });
 
 // --- results -------------------------------------------------------------
-socket.on('game:over', ({ results }) => {
+onScreen('game:over', ({ results }) => {
   show('results');
   clearInterval(timerInt);
   const sb = $('scoreboard'); sb.innerHTML = '';

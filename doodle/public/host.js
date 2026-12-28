@@ -1,10 +1,12 @@
 import { Sound } from '/shared/sounds.js';
+import { hostSession } from '/shared/session.js';
 import { confettiBurst, spawnBgLetters } from '/shared/fx.js';
 import { createBoard } from '/shared/doodle-canvas.js';
 
 spawnBgLetters(12);
 const NS = '/' + (location.pathname.split('/').filter(Boolean)[0] || '');
-const socket = io(NS);
+const host = hostSession(NS, { onRoom: (info, resumed) => drawRoom(info, resumed) });
+const { socket, onScreen } = host;
 
 const $ = (id) => document.getElementById(id);
 const screens = { lobby: $('screen-lobby'), play: $('screen-play'), reveal: $('screen-reveal'), results: $('screen-results') };
@@ -28,20 +30,17 @@ const board = createBoard($('board'), { drawable: false });
 
 // --- lobby ---------------------------------------------------------------
 let selectedPack = null;
-let myRoom = null;
-socket.on('connect', () => { if (myRoom) socket.emit('host:reclaim', { code: myRoom }); });
 $('createBtn').onclick = () => { Sound.unlock(); Sound.startMusic(); socket.emit('host:create'); };
-socket.on('host:created', ({ code, joinUrl, qr }) => {
+function drawRoom({ code, joinUrl, qr }, resumed) {
   $('preStart').classList.add('hidden'); $('lobbyBody').classList.remove('hidden');
   $('qrImg').src = qr; $('joinUrl').textContent = joinUrl.replace(/^https?:\/\//, ''); $('roomCode').textContent = code;
-  myRoom = code;
   loadPacks();
-  window.ttrack?.('game_created');
-});
+  if (!resumed) window.ttrack?.('game_created');
+}
 async function loadPacks() {
   try {
     const packs = await fetch(NS + '/api/packs').then((r) => r.json());
-    const wrap = $('packs'); wrap.innerHTML = ''; selectedPack = packs[0]?.id || null;
+    const wrap = $('packs'); wrap.innerHTML = ''; selectedPack = host.pack(packs, packs[0]?.id || null);
     socket.emit('host:config', { packId: selectedPack });
     packs.forEach((p) => {
       const chip = document.createElement('div'); chip.className = 'pack-chip' + (p.id === selectedPack ? ' sel' : '');
@@ -71,7 +70,7 @@ function renderScoreboard(el, players, opts = {}) {
 socket.on('room:players', ({ players }) => {
   if (!screens.lobby.classList.contains('hidden')) {
     $('playerCount').textContent = players.length;
-    $('startGameBtn').disabled = players.length < 2;
+    $('startGameBtn').disabled = players.filter((p) => p.connected).length < 2;
     const grid = $('lobbyPlayers'); grid.innerHTML = '';
     $('emptyHint').classList.toggle('hidden', players.length > 0);
     for (const p of players) {
@@ -98,16 +97,17 @@ function runTimer(seconds) {
 }
 
 // --- round ---------------------------------------------------------------
-socket.on('doodle:round', ({ round, total, drawerName, pattern, seconds }) => {
+const redraw = (strokes) => { board.clear(); (strokes || []).forEach((s) => board.drawSegment(s)); };
+onScreen('doodle:round', ({ round, total, drawerName, pattern, seconds, resync }) => {
   show('play');
   $('roundBadge').textContent = `Round ${round} / ${total}`;
   $('drawerName').textContent = drawerName;
   $('pattern').textContent = pattern;
   $('feed').innerHTML = '';
-  board.fit(); board.clear();
+  board.fit(); redraw(resync?.strokes);
   runTimer(seconds);
   Sound.play('go');
-});
+}, ({ resync }) => redraw(resync.strokes));
 socket.on('doodle:stroke', (seg) => board.drawSegment(seg));
 socket.on('doodle:clear', () => board.clear());
 
@@ -120,7 +120,7 @@ socket.on('doodle:correct', ({ name }) => { feedChip(`✅ <b>${esc(name)}</b> gu
 socket.on('doodle:guessFeed', ({ name, text }) => feedChip(`<b>${esc(name)}</b>: ${esc(text)}`));
 
 // --- reveal --------------------------------------------------------------
-socket.on('doodle:reveal', ({ word, drawer, guessers }) => {
+onScreen('doodle:reveal', ({ word, drawer, guessers }) => {
   show('reveal'); clearInterval(timerInt);
   $('revealWord').textContent = word;
   $('revealWho').innerHTML = guessers.length
@@ -130,7 +130,7 @@ socket.on('doodle:reveal', ({ word, drawer, guessers }) => {
 });
 
 // --- results -------------------------------------------------------------
-socket.on('game:over', ({ results }) => {
+onScreen('game:over', ({ results }) => {
   show('results'); clearInterval(timerInt);
   renderScoreboard($('finalBoard'), results, { winner: true });
   Sound.play('drumroll');

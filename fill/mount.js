@@ -27,9 +27,19 @@ export function mountFill(app, io, { port }) {
   const gs = new GameServer(io, app, {
     basePath: '/fill',
     port,
+    minPlayers: 2,
     publicDir: join(__dirname, 'public'),
     initRoom: () => ({ timer: null, cur: null, prompts: [], roundIndex: -1 }),
-    stateForJoiner: (room) => room.game.screen || null,
+    stateForJoiner: (room, player) => {
+      const { screen, cur } = room.game;
+      if (!screen) return null;
+      if (!cur || room.state !== 'playing') return screen;
+      const vote = cur.votes.get(player.id);
+      return { ...screen, resume: {
+        answer: cur.answers.get(player.id) ?? null,
+        voteIdx: vote == null ? null : cur.options.findIndex((o) => o.id === vote),
+      } };
+    },
     stateForHost: (room) => room.game.screen || null,
   });
 
@@ -51,7 +61,7 @@ export function mountFill(app, io, { port }) {
     api.toHost('fill:writeProgress', { submitted: 0, total: api.activePlayers().length });
     api.broadcastPlayers();
     clearTimer(room);
-    room.game.timer = setTimeout(() => closeWrite(room, api), WRITE_SECONDS * 1000);
+    room.game.timer = api.after(() => closeWrite(room, api), WRITE_SECONDS * 1000);
   }
 
   function closeWrite(room, api) {
@@ -73,7 +83,7 @@ export function mountFill(app, io, { port }) {
     room.game.screen = { event: 'fill:vote', data: payload };
     api.broadcast('fill:vote', payload);
     api.toHost('fill:voteProgress', { voted: 0, total: eligibleVoters(room, api) });
-    room.game.timer = setTimeout(() => revealRound(room, api), VOTE_SECONDS * 1000);
+    room.game.timer = api.after(() => revealRound(room, api), VOTE_SECONDS * 1000);
   }
 
   function revealRound(room, api) {
@@ -110,7 +120,7 @@ export function mountFill(app, io, { port }) {
     room.game.screen = { event: 'fill:reveal', data: payload };
     api.broadcast('fill:reveal', payload);
     api.broadcastPlayers();
-    room.game.timer = setTimeout(() => nextRound(room, api), REVEAL_SECONDS * 1000);
+    room.game.timer = api.after(() => nextRound(room, api), REVEAL_SECONDS * 1000);
   }
 
   function finish(room, api) {
@@ -133,8 +143,8 @@ export function mountFill(app, io, { port }) {
   gs.onDisconnect((room, _player, api) => {
     const cur = room.game.cur;
     if (!cur) return;
-    if (cur.phase === 'write' && cur.answers.size >= api.activePlayers().length) closeWrite(room, api);
-    else if (cur.phase === 'vote' && cur.votes.size >= eligibleVoters(room, api)) revealRound(room, api);
+    if (cur.phase === 'write' && api.everyoneIn(cur.answers)) closeWrite(room, api);
+    else if (cur.phase === 'vote' && api.everyoneIn(cur.votes)) revealRound(room, api);
   });
 
   gs.handle('fill:submit', (api) => {
@@ -146,7 +156,7 @@ export function mountFill(app, io, { port }) {
     cur.answers.set(player.id, text);
     ack?.({ ok: true });
     api.toHost('fill:writeProgress', { submitted: cur.answers.size, total: api.activePlayers().length });
-    if (cur.answers.size >= api.activePlayers().length) closeWrite(room, api);
+    if (api.everyoneIn(cur.answers)) closeWrite(room, api);
   });
 
   gs.handle('fill:castVote', (api) => {
@@ -159,7 +169,7 @@ export function mountFill(app, io, { port }) {
     cur.votes.set(player.id, opt.id);
     ack?.({ ok: true });
     api.toHost('fill:voteProgress', { voted: cur.votes.size, total: eligibleVoters(room, api) });
-    if (cur.votes.size >= eligibleVoters(room, api)) revealRound(room, api);
+    if (api.everyoneIn(cur.votes)) revealRound(room, api);
   });
 
   return gs;

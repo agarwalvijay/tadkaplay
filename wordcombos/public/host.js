@@ -1,10 +1,14 @@
 import { Sound } from '/shared/sounds.js';
+import { hostSession } from '/shared/session.js';
 import { confettiBurst, spawnBgLetters } from '/shared/fx.js';
 
 spawnBgLetters(20);
 // Connect to this game's socket namespace, derived from the URL prefix
 // (e.g. /wordcombos/host -> '/wordcombos'), so the game runs inside the hub.
-const socket = io('/' + (location.pathname.split('/').filter(Boolean)[0] || ''));
+const { socket, onScreen } = hostSession('/' + (location.pathname.split('/').filter(Boolean)[0] || ''), {
+  onRoom: (info, resumed) => drawRoom(info, resumed),
+});
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 const $ = (id) => document.getElementById(id);
 const screens = {
@@ -28,21 +32,18 @@ $('createBtn').addEventListener('click', () => {
   Sound.unlock();
   Sound.startMusic();
   socket.emit('host:create');
-  $('preStart').classList.add('hidden');
-  $('lobbyBody').classList.remove('hidden');
 });
 
 let roundSeconds = 90;
-let hostRoom = null;
-socket.on('connect', () => { if (hostRoom) socket.emit('host:reclaim', { code: hostRoom }); });
-socket.on('host:created', ({ code, joinUrl, qr, roundSeconds: rs }) => {
+function drawRoom({ code, joinUrl, qr, roundSeconds: rs }, resumed) {
+  $('preStart').classList.add('hidden');
+  $('lobbyBody').classList.remove('hidden');
   roundSeconds = rs;
-  hostRoom = code;
   $('qrImg').src = qr;
   $('roomCode').textContent = code;
   $('joinUrl').textContent = joinUrl.replace(/^https?:\/\//, '');
-  window.ttrack?.('game_created');
-});
+  if (!resumed) window.ttrack?.('game_created');
+}
 
 $('startGameBtn').addEventListener('click', () => {
   Sound.play('go');
@@ -67,27 +68,29 @@ function shade(hex, pct) {
 
 // ---- lobby ----
 let lastPlayerIds = new Set();
+let roster = [];
 socket.on('room:players', ({ players, state }) => {
+  roster = players;
   if (state === 'lobby') renderLobby(players);
 });
 function renderLobby(players) {
   const grid = $('lobbyPlayers');
   $('playerCount').textContent = players.length;
   $('emptyHint').classList.toggle('hidden', players.length > 0);
-  $('startGameBtn').disabled = players.length === 0;
+  $('startGameBtn').disabled = !players.some((p) => p.connected);
 
   grid.innerHTML = '';
   for (const p of players) {
     if (!lastPlayerIds.has(p.id)) Sound.play('join');
     const card = document.createElement('div');
-    card.className = 'player-card' + (p.ready ? ' ready' : '');
-    const av = avatarEl(p.avatar);
+    card.className = 'player-card' + (p.ready ? ' ready' : '') + (p.connected ? '' : ' offline');
+    const av = avatarEl(p.avatar, p.connected ? '' : 'offline');
     const name = document.createElement('div');
     name.className = 'pname';
     name.textContent = p.name;
     const status = document.createElement('div');
     status.className = 'pstatus';
-    status.textContent = p.ready ? '✓ Ready' : 'waiting…';
+    status.textContent = !p.connected ? 'away' : p.ready ? '✓ Ready' : 'waiting…';
     card.append(av, name, status);
     grid.appendChild(card);
   }
@@ -95,7 +98,7 @@ function renderLobby(players) {
 }
 
 // ---- countdown ----
-socket.on('game:countdown', ({ seconds }) => {
+onScreen('game:countdown', ({ seconds }) => {
   show('countdown');
   let n = seconds;
   const el = $('countNumber');
@@ -106,7 +109,7 @@ socket.on('game:countdown', ({ seconds }) => {
     el.classList.add('count-anim');
     Sound.play(n > 0 ? 'countdown' : 'go');
     n--;
-    if (n >= -1) setTimeout(tickOne, 1000);
+    if (n >= -1 && !screens.countdown.classList.contains('hidden')) setTimeout(tickOne, 1000);
   };
   tickOne();
 });
@@ -115,16 +118,18 @@ socket.on('game:countdown', ({ seconds }) => {
 let endsAt = 0;
 let timerInt = null;
 let possibleCount = 0;
-socket.on('game:start', ({ display, endsAt: e, duration, possibleCount: pc }) => {
+onScreen('game:start', ({ display, endsIn, duration, possibleCount: pc }) => {
   show('play');
-  endsAt = e;
+  endsAt = Date.now() + endsIn;
   roundSeconds = duration;
   possibleCount = pc;
   $('possiblePill').textContent = `${pc} possible words 🔍`;
   renderGridPreview(display);
   startTimer();
   $('wordFeed').innerHTML = '';
-});
+  prevScores = new Map(roster.map((p) => [p.id, p.score]));
+  renderLiveBoard(roster);
+}, ({ endsIn }) => { endsAt = Date.now() + endsIn; });
 function renderGridPreview(display) {
   const g = $('gridPreview');
   g.innerHTML = '';
@@ -194,7 +199,7 @@ function pushFeed(p) {
   const feed = $('wordFeed');
   const chip = document.createElement('div');
   chip.className = 'feed-chip';
-  chip.innerHTML = `${p.avatar.emoji} <b>${p.name}</b> scored!`;
+  chip.innerHTML = `${p.avatar.emoji} <b>${esc(p.name)}</b> scored!`;
   feed.appendChild(chip);
   Sound.play('tick');
   setTimeout(() => chip.remove(), 2600);
@@ -202,7 +207,7 @@ function pushFeed(p) {
 }
 
 // ---- results ----
-socket.on('game:over', ({ results, possibleCount, bestPossible, awards }) => {
+onScreen('game:over', ({ results, possibleCount, bestPossible, awards }) => {
   clearInterval(timerInt);
   show('results');
   window.ttrack?.('game_finished', { players: results.length });
@@ -319,7 +324,7 @@ function renderAwards(awards, bestPossible) {
     a.innerHTML = `<div class="a-emoji">${emoji}</div><div>
       <div class="a-label">${label}</div>
       <div class="a-word">${word}</div>
-      <div class="a-by">${who.avatar.emoji} ${who.name}</div></div>`;
+      <div class="a-by">${who.avatar.emoji} ${esc(who.name)}</div></div>`;
     wrap.appendChild(a);
   });
 }
@@ -330,5 +335,3 @@ socket.on('game:lobby', () => {
   // remove any leftover rest-board
   document.querySelectorAll('.rest-board').forEach((e) => e.remove());
 });
-
-socket.on('disconnect', () => {});

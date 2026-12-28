@@ -30,7 +30,16 @@ export function mountBluff(app, io, { port }) {
     port,
     publicDir: join(__dirname, 'public'),
     initRoom: () => ({ timer: null, cur: null, prompts: [], roundIndex: -1 }),
-    stateForJoiner: (room) => room.game.screen || null,
+    stateForJoiner: (room, player) => {
+      const { screen, cur } = room.game;
+      if (!screen) return null;
+      if (!cur || room.state !== 'playing') return screen;
+      const vote = cur.votes.get(player.id);
+      return { ...screen, resume: {
+        lie: cur.lies.get(player.id) ?? null, knewIt: cur.knewIt.has(player.id),
+        voteIdx: vote == null ? null : cur.options.findIndex((o) => o.id === vote),
+      } };
+    },
     stateForHost: (room) => room.game.screen || null,
   });
 
@@ -55,7 +64,7 @@ export function mountBluff(app, io, { port }) {
     api.toHost('bluff:lieProgress', { submitted: 0, total: api.activePlayers().length });
     api.broadcastPlayers();
     clearTimer(room);
-    room.game.timer = setTimeout(() => closeLies(room, api), LIE_SECONDS * 1000);
+    room.game.timer = api.after(() => closeLies(room, api), LIE_SECONDS * 1000);
   }
 
   function closeLies(room, api) {
@@ -89,7 +98,7 @@ export function mountBluff(app, io, { port }) {
     room.game.screen = { event: 'bluff:vote', data: votePayload };
     api.broadcast('bluff:vote', votePayload);
     api.toHost('bluff:voteProgress', { voted: 0, total: eligibleVoters(room, api) });
-    room.game.timer = setTimeout(() => closeVotes(room, api), VOTE_SECONDS * 1000);
+    room.game.timer = api.after(() => closeVotes(room, api), VOTE_SECONDS * 1000);
   }
 
   function eligibleVoters(room, api) {
@@ -129,7 +138,7 @@ export function mountBluff(app, io, { port }) {
     room.game.screen = { event: 'bluff:reveal', data: revealPayload };
     api.broadcast('bluff:reveal', revealPayload);
     api.broadcastPlayers();
-    room.game.timer = setTimeout(() => nextRound(room, api), REVEAL_SECONDS * 1000);
+    room.game.timer = api.after(() => nextRound(room, api), REVEAL_SECONDS * 1000);
   }
 
   function finish(room, api) {
@@ -155,8 +164,8 @@ export function mountBluff(app, io, { port }) {
   gs.onDisconnect((room, _player, api) => {
     const cur = room.game.cur;
     if (!cur) return;
-    if (cur.phase === 'lie' && (cur.lies.size + cur.knewIt.size) >= api.activePlayers().length) closeLies(room, api);
-    else if (cur.phase === 'vote' && cur.votes.size >= eligibleVoters(room, api)) closeVotes(room, api);
+    if (cur.phase === 'lie' && api.everyoneIn(cur.lies, cur.knewIt)) closeLies(room, api);
+    else if (cur.phase === 'vote' && api.everyoneIn(cur.votes, cur.knewIt)) closeVotes(room, api);
   });
 
   gs.handle('bluff:submitLie', (api) => {
@@ -166,15 +175,14 @@ export function mountBluff(app, io, { port }) {
     const text = String(payload?.text || '').trim().slice(0, 80);
     if (!text) return ack?.({ ok: false, reason: 'empty' });
     if (norm(text) === norm(cur.answer)) {
-      cur.knewIt.add(player.id);
+      cur.knewIt.add(player.id); cur.lies.delete(player.id);
       ack?.({ ok: true, knewIt: true });
     } else {
-      cur.lies.set(player.id, text);
+      cur.lies.set(player.id, text); cur.knewIt.delete(player.id);
       ack?.({ ok: true });
     }
     api.toHost('bluff:lieProgress', { submitted: cur.lies.size + cur.knewIt.size, total: api.activePlayers().length });
-    const submitted = cur.lies.size + cur.knewIt.size;
-    if (submitted >= api.activePlayers().length) closeLies(room, api);
+    if (api.everyoneIn(cur.lies, cur.knewIt)) closeLies(room, api);
   });
 
   gs.handle('bluff:submitVote', (api) => {
@@ -188,7 +196,7 @@ export function mountBluff(app, io, { port }) {
     cur.votes.set(player.id, opt.id);
     ack?.({ ok: true });
     api.toHost('bluff:voteProgress', { voted: cur.votes.size, total: eligibleVoters(room, api) });
-    if (cur.votes.size >= eligibleVoters(room, api)) closeVotes(room, api);
+    if (api.everyoneIn(cur.votes, cur.knewIt)) closeVotes(room, api);
   });
 
   return gs;

@@ -50,10 +50,11 @@ export function mountHil(app, io, { port }) {
       const now = Date.now();
       const vals = [...room.game.tilts.values()].filter((v) => now - v.t < 1200).map((v) => v.g);
       const angle = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
-      api.toHost('hil:tilt', { angle });
+      api.toHostVolatile('hil:tilt', { angle });
     }, TICK_MS);
     // safety: if the host never reports a result, end anyway
-    room.game.safety = setTimeout(() => finish(room, api, { success: false, remaining: 0 }), (ROUND_SECONDS + 12) * 1000);
+    room.game.safety = api.after(() => finish(room, api, { success: false, remaining: 0 }), (ROUND_SECONDS + 12) * 1000);
+    room.phaseEndsAt = Date.now() + ROUND_SECONDS * 1000; // what players see, without the safety margin
   });
 
   function finish(room, api, { success, remaining }) {
