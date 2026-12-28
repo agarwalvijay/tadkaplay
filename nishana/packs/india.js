@@ -1,0 +1,42 @@
+// The target is always one of these places: [name, state, longitude, latitude].
+// The clue-giver may not say the name or the state ("also" = other giveaways).
+const PLACES = [
+  ['Srinagar', 'Jammu & Kashmir', 74.80, 34.08], ['Leh', 'Ladakh', 77.58, 34.16],
+  ['Amritsar', 'Punjab', 74.87, 31.63], ['Chandigarh', 'Punjab & Haryana', 76.78, 30.73],
+  ['Manali', 'Himachal Pradesh', 77.19, 32.24], ['Shimla', 'Himachal Pradesh', 77.17, 31.10],
+  ['Rishikesh', 'Uttarakhand', 78.27, 30.09], ['Nainital', 'Uttarakhand', 79.46, 29.38],
+  ['Delhi', 'Delhi', 77.21, 28.61], ['Agra', 'Uttar Pradesh', 78.01, 27.18],
+  ['Lucknow', 'Uttar Pradesh', 80.95, 26.85], ['Varanasi', 'Uttar Pradesh', 82.97, 25.32, ['Banaras', 'Benares', 'Kashi']],
+  ['Ayodhya', 'Uttar Pradesh', 82.20, 26.80], ['Prayagraj', 'Uttar Pradesh', 81.85, 25.44, ['Allahabad']],
+  ['Jaipur', 'Rajasthan', 75.79, 26.91], ['Udaipur', 'Rajasthan', 73.71, 24.59],
+  ['Jaisalmer', 'Rajasthan', 70.91, 26.92], ['Jodhpur', 'Rajasthan', 73.02, 26.24],
+  ['Kota', 'Rajasthan', 75.86, 25.21], ['Ahmedabad', 'Gujarat', 72.57, 23.02],
+  ['Rann of Kutch', 'Gujarat', 69.86, 23.73], ['Gir forest', 'Gujarat', 70.80, 21.12],
+  ['Surat', 'Gujarat', 72.83, 21.17], ['Mumbai', 'Maharashtra', 72.88, 19.08, ['Bombay']],
+  ['Pune', 'Maharashtra', 73.86, 18.52], ['Nagpur', 'Maharashtra', 79.09, 21.15],
+  ['Shirdi', 'Maharashtra', 74.48, 19.77], ['Ajanta and Ellora', 'Maharashtra', 75.50, 20.30],
+  ['Goa', 'Goa', 74.00, 15.40], ['Bhopal', 'Madhya Pradesh', 77.41, 23.26],
+  ['Indore', 'Madhya Pradesh', 75.86, 22.72], ['Khajuraho', 'Madhya Pradesh', 79.93, 24.85],
+  ['Raipur', 'Chhattisgarh', 81.63, 21.25], ['Patna', 'Bihar', 85.14, 25.59],
+  ['Bodh Gaya', 'Bihar', 84.99, 24.70], ['Ranchi', 'Jharkhand', 85.31, 23.34],
+  ['Jamshedpur', 'Jharkhand', 86.20, 22.80], ['Kolkata', 'West Bengal', 88.36, 22.57, ['Calcutta']],
+  ['Darjeeling', 'West Bengal', 88.26, 27.04], ['Sundarbans', 'West Bengal', 88.85, 21.95],
+  ['Gangtok', 'Sikkim', 88.61, 27.33], ['Puri', 'Odisha', 85.83, 19.81],
+  ['Bhubaneswar', 'Odisha', 85.82, 20.30], ['Guwahati', 'Assam', 91.74, 26.14],
+  ['Kaziranga', 'Assam', 93.40, 26.60], ['Cherrapunji', 'Meghalaya', 91.73, 25.28],
+  ['Tawang', 'Arunachal Pradesh', 91.86, 27.59], ['Kohima', 'Nagaland', 94.11, 25.67],
+  ['Imphal', 'Manipur', 93.94, 24.82], ['Hyderabad', 'Telangana', 78.49, 17.39],
+  ['Visakhapatnam', 'Andhra Pradesh', 83.22, 17.69, ['Vizag']], ['Tirupati', 'Andhra Pradesh', 79.42, 13.63],
+  ['Hampi', 'Karnataka', 76.46, 15.34], ['Bengaluru', 'Karnataka', 77.59, 12.97, ['Bangalore']],
+  ['Mysuru', 'Karnataka', 76.64, 12.30, ['Mysore']], ['Chennai', 'Tamil Nadu', 80.27, 13.08, ['Madras']],
+  ['Madurai', 'Tamil Nadu', 78.12, 9.93], ['Ooty', 'Tamil Nadu', 76.70, 11.41],
+  ['Rameswaram', 'Tamil Nadu', 79.31, 9.29], ['Kanyakumari', 'Tamil Nadu', 77.54, 8.09],
+  ['Kochi', 'Kerala', 76.27, 9.93, ['Cochin']], ['Munnar', 'Kerala', 77.06, 10.09],
+  ['Alleppey backwaters', 'Kerala', 76.34, 9.50, ['Alappuzha']], ['Port Blair', 'Andaman Islands', 92.73, 11.67],
+];
+
+export default {
+  id: 'india', type: 'map', name: 'India Map', emoji: '🗺️',
+  description: 'A secret place on the map of India',
+  places: PLACES.map(([name, state, lon, lat, also = []]) => ({ name, state, lon, lat, also })),
+};

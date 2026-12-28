@@ -1,0 +1,22 @@
+export default {
+  id: 'bollywood', type: 'axes', name: 'Bollywood', emoji: '🎬',
+  description: 'Films, stars, songs and masala',
+  boards: [
+    { topic: 'Films', x: ['Flop', 'Blockbuster'], y: ['Art film', 'Full masala'] },
+    { topic: 'Films', x: ['Makes you laugh', 'Makes you cry'], y: ['Forgettable', 'Iconic'] },
+    { topic: 'Films', x: ['Realistic', 'Zero logic'], y: ['Watch alone', 'Watch with family'] },
+    { topic: 'Films', x: ['Black and white era', 'Streaming era'], y: ['Romance', 'Action'] },
+    { topic: 'Songs', x: ['Sad', 'Party'], y: ['Nobody knows it', 'Everyone sings along'] },
+    { topic: 'Songs', x: ['Slow', 'Fast'], y: ['Old', 'New'] },
+    { topic: 'Stars', x: ['Serious actor', 'Pure star power'], y: ['Yesterday', 'Today'] },
+    { topic: 'Stars', x: ['Shy', 'Dramatic'], y: ['Bad dancer', 'Great dancer'] },
+    { topic: 'Characters', x: ['Hero', 'Villain'], y: ['Quiet', 'Loud'] },
+    { topic: 'Characters', x: ['Sanskari', 'Rebel'], y: ['Dumb', 'Genius'] },
+    { topic: 'Dialogues', x: ['Romantic', 'Threatening'], y: ['Cringe', 'Legendary'] },
+    { topic: 'Movie scenes', x: ['Sweet', 'Shocking'], y: ['Once in a while', 'In every film'] },
+    { topic: 'Movie scenes', x: ['Rain and hills', 'Fire and explosions'], y: ['Skip it', 'Rewind it'] },
+    { topic: 'Movie outfits', x: ['Simple', 'Bling'], y: ['Never wear it', 'Would wear it'] },
+    { topic: 'TV shows', x: ['Kids', 'Saas-bahu'], y: ['One season', 'Never ends'] },
+    { topic: 'Film gossip', x: ['Boring', 'Juicy'], y: ['Rumour', 'Definitely true'] },
+  ],
+};

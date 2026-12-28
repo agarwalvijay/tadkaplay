@@ -6,7 +6,8 @@ A single Node server (`server.js`) serves the landing hub **and** every game in 
 
 ## Games
 - **Word Combos** — `/wordcombos/host` — a fast word-search party game (host screen + phone controllers).
-- _More coming soon._
+- **Nishana** — `/nishana/host` — one secret tile, two clues, closest pins win. The host picks the board: Desi Life, Bollywood, Rang (colours) or India Map.
+- …and ten more: see `games.js`.
 
 ## Run locally
 ```bash
@@ -21,7 +22,8 @@ Set `PORT` to change the port (e.g. `PORT=3000 npm start`).
 
 ## Test
 ```bash
-npm test             # sessions/reconnects + a full playthrough of every game
+npm test             # everything: sessions/reconnects + a full playthrough of every game
+npm run build        # nothing to compile; checks scripts parse, the server boots and pages load
 ```
 
 ## Rooms, sessions, reconnects
@@ -36,4 +38,7 @@ npm test             # sessions/reconnects + a full playthrough of every game
 3. Add an entry to the `GAMES` array in `games.js`.
 
 ## Deploy
-Push to `main` → GitHub Actions rsyncs the app to the GCP box, runs `npm ci`, and reloads it under **pm2** (`ecosystem.config.cjs`), behind nginx. See `.github/workflows/deploy.yml`.
+Push to `main` → GitHub Actions runs **Test · Sessions**, **Test · Games** and **Build** side by side. Only if all pass does **Deploy** rsync the bundle to the GCP box, run `npm ci`, and reload it under **pm2** (`ecosystem.config.cjs`), behind nginx. See `.github/workflows/deploy.yml`.
+
+## Credits
+Nishana's India map is simplified from [States](https://github.com/datameet/maps/tree/master/States) by the [DataMeet India community](http://datameet.org/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

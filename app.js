@@ -199,8 +199,22 @@ function npacSVG() {
   return `<svg class="art-gfx" viewBox="0 0 200 160" preserveAspectRatio="xMidYMid meet">${GLOW}${r}</svg>`;
 }
 
+// Nishana: a board of tiles with rings around the secret one.
+function targetSVG() {
+  let r = '';
+  for (let y = 0; y < 5; y++) for (let x = 0; x < 7; x++) {
+    const hit = x === 4 && y === 2;
+    r += `<rect x="${20 + x * 23}" y="${22 + y * 23}" width="20" height="20" rx="5"
+      fill="${hit ? '#fff' : `hsl(${x * 48} 75% ${68 - y * 9}%)`}" opacity="${hit ? 1 : 0.6}" ${hit ? 'filter="url(#g)"' : ''}/>`;
+  }
+  r += `<rect x="86" y="42" width="72" height="72" rx="12" fill="none" stroke="#fff" stroke-width="2.5" stroke-dasharray="6 5"/>`;
+  r += `<text x="122" y="84" text-anchor="middle" font-size="17">🎯</text><text x="76" y="62" text-anchor="middle" font-size="17">📍</text>`;
+  return `<svg class="art-gfx" viewBox="0 0 200 160" preserveAspectRatio="xMidYMid meet">${GLOW}${r}</svg>`;
+}
+
 function artFor(g) {
   switch (g.gfx) {
+    case 'target': return targetSVG();
     case 'sheet': return npacSVG();
     case 'wolf': return wolfSVG();
     case 'wordboard': return wordBoardSVG();

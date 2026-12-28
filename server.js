@@ -22,6 +22,7 @@ import { mountHil } from './hil/mount.js';
 import { mountTadka } from './tadka/mount.js';
 import { mountBhediya } from './bhediya/mount.js';
 import { mountNpac } from './npac/mount.js';
+import { mountNishana } from './nishana/mount.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 8080;
@@ -45,6 +46,7 @@ mountHil(app, io, { port: PORT });
 mountTadka(app, io, { port: PORT });
 mountBhediya(app, io, { port: PORT });
 mountNpac(app, io, { port: PORT });
+mountNishana(app, io, { port: PORT });
 
 // ---- legal pages (clean URLs) ----
 app.get('/privacy', (_q, r) => r.sendFile(join(__dirname, 'privacy.html')));

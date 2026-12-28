@@ -1,3 +1,9 @@
+# Test · Sessions, Test · Games and Build run side by side; Deploy starts only
+# when all of them succeed, and ships exactly what Build packed. A failing test
+# means nothing reaches the server.
+#
+# Runs on every push to main. Deploying restarts the server, which ends any
+# games in progress.
 name: Deploy to GCP
 
 on:
@@ -5,17 +11,96 @@ on:
     branches: [main]
   workflow_dispatch: {}
 
-# Avoid overlapping deploys
+# Queue deploys; never cancel one that is half done.
 concurrency:
   group: deploy-production
-  cancel-in-progress: true
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '24'
 
 jobs:
-  deploy:
+  test:
+    name: Test · ${{ matrix.label }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false # report both suites even if one fails
+      matrix:
+        include:
+          - label: Sessions
+            script: test:sessions
+          - label: Games
+            script: test:games
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            wordcombos/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci && npm ci --prefix wordcombos
+
+      - name: Run tests
+        run: npm run ${{ matrix.script }}
+
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            wordcombos/package-lock.json
+
+      - name: Install production dependencies
+        run: npm ci --omit=dev && npm ci --omit=dev --prefix wordcombos
+
+      - name: Check it ships (scripts parse, server boots, pages load)
+        run: npm run build
+
+      - name: Pack deploy bundle
+        run: git archive --format=tar.gz -o deploy-bundle.tgz HEAD
+
+      - name: Upload deploy bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: deploy-bundle
+          path: deploy-bundle.tgz
+          retention-days: 7
+          if-no-files-found: error
+
+  deploy:
+    name: Deploy
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download deploy bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: deploy-bundle
+
+      - name: Unpack deploy bundle
+        run: mkdir app && tar -xzf deploy-bundle.tgz -C app
 
       - name: Set up SSH
         run: |
@@ -35,7 +120,7 @@ jobs:
             --exclude '.claude' \
             --exclude '*.log' \
             -e "ssh -i ~/.ssh/id_deploy -p $PORT -o StrictHostKeyChecking=yes" \
-            ./ "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:${{ secrets.DEPLOY_PATH }}/"
+            ./app/ "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:${{ secrets.DEPLOY_PATH }}/"
 
       - name: Install deps & reload pm2
         run: |
@@ -47,8 +132,14 @@ jobs:
               export NVM_DIR="$HOME/.nvm"
               [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
               cd "${{ secrets.DEPLOY_PATH }}"
+              echo "server node: $(node -v)"
               npm ci --omit=dev
               ( cd wordcombos && npm ci --omit=dev )
               pm2 reload ecosystem.config.cjs --update-env || pm2 start ecosystem.config.cjs
               pm2 save
             '
+
+      - name: Check the live site
+        run: |
+          curl -fsS -o /dev/null --retry 8 --retry-delay 2 --retry-all-errors --max-time 10 https://tadkaplay.com/shared/session.js
+          echo "tadkaplay.com is up"
