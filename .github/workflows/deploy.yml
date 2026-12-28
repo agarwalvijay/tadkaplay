@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 env:
-  NODE_VERSION: '24'
+  NODE_VERSION: '24' # keep in step with NODE_MAJOR in scripts/server-deploy.sh
 
 jobs:
   test:
@@ -126,18 +126,8 @@ jobs:
         run: |
           PORT="${{ secrets.SSH_PORT }}"; PORT="${PORT:-22}"
           ssh -i ~/.ssh/id_deploy -p "$PORT" -o StrictHostKeyChecking=yes \
-            "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" bash -lc '
-              set -e
-              # load nvm so npm/pm2 are on PATH in this non-interactive shell
-              export NVM_DIR="$HOME/.nvm"
-              [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
-              cd "${{ secrets.DEPLOY_PATH }}"
-              echo "server node: $(node -v)"
-              npm ci --omit=dev
-              ( cd wordcombos && npm ci --omit=dev )
-              pm2 reload ecosystem.config.cjs --update-env || pm2 start ecosystem.config.cjs
-              pm2 save
-            '
+            "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
+            "bash '${{ secrets.DEPLOY_PATH }}/scripts/server-deploy.sh'"
 
       - name: Check the live site
         run: |

@@ -8,6 +8,8 @@ module.exports = {
     {
       name: 'tadkaplay',
       script: 'server.js',
+      // set by scripts/server-deploy.sh; other apps on the server keep their own
+      interpreter: process.env.TADKA_NODE || 'node',
       cwd: __dirname,
       exec_mode: 'fork',   // single Node process (Socket.IO-friendly)
       instances: 1,
