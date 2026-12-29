@@ -3,7 +3,7 @@
 # .github/workflows/deploy.yml). Tadka Play gets its own Node version; the
 # server's default Node, pm2 itself and any other site on it are left alone.
 set -euo pipefail
-NODE_MAJOR=24
+NODE_MAJOR=26
 cd "$(dirname "$0")/.."
 
 # nvm isn't loaded in a non-interactive shell, and isn't written for `set -eu`

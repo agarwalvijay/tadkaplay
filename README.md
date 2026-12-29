@@ -38,7 +38,7 @@ npm run build        # nothing to compile; checks scripts parse, the server boot
 3. Add an entry to the `GAMES` array in `games.js`.
 
 ## Deploy
-Push to `main` → GitHub Actions runs **Test · Sessions**, **Test · Games** and **Build** side by side. Only if all pass does **Deploy** rsync the bundle to the GCP box, run `scripts/server-deploy.sh` there (its own Node 24 via nvm, `npm ci`), and reload it under **pm2** (`ecosystem.config.cjs`), behind nginx. See `.github/workflows/deploy.yml`.
+Push to `main` → GitHub Actions runs **Test · Sessions**, **Test · Games** and **Build** side by side. Only if all pass does **Deploy** rsync the bundle to the GCP box, run `scripts/server-deploy.sh` there (its own Node 26 via nvm, `npm ci`), and reload it under **pm2** (`ecosystem.config.cjs`), behind nginx. See `.github/workflows/deploy.yml`.
 
 ## Credits
 Nishana's India map is simplified from [States](https://github.com/datameet/maps/tree/master/States) by the [DataMeet India community](http://datameet.org/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

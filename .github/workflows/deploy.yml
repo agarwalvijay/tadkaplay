@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 env:
-  NODE_VERSION: '24' # keep in step with NODE_MAJOR in scripts/server-deploy.sh
+  NODE_VERSION: '26' # keep in step with NODE_MAJOR in scripts/server-deploy.sh
 
 jobs:
   test:
